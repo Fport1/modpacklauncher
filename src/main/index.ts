@@ -12,6 +12,7 @@ import { registerSocialBridge } from './social'
 import { attachContextMenu } from './contextMenu'
 import { attachRendererInbox, deliverToRenderer } from './rendererInbox'
 import { findLaunchArg, registerShortcutIpc, runInstanceShortcut } from './shortcuts'
+import { pendingBundledPack } from './bundledPack'
 import { registerLinuxIntegration } from './linuxIntegration'
 import { launchFromMain } from './ipc'
 
@@ -280,6 +281,10 @@ app.whenReady().then(() => {
   if (urlArg) handleDeepLink(urlArg)
   const fpackArg = process.argv.find(a => a.toLowerCase().endsWith('.fpack'))
   if (fpackArg) handleFpackFile(fpackArg)
+  // Instalador propio de un modpack: la primera vez ofrece instalarlo (ver bundledPack.ts)
+  else if (!launchId) {
+    pendingBundledPack().then((f) => { if (f) handleFpackFile(f) }).catch(() => {})
+  }
 
   // Acceso directo que llegó (macOS, open-url) mientras se creaba la ventana
   if (pendingLaunchId) {

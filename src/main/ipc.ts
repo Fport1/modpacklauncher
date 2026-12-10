@@ -112,6 +112,7 @@ import { checkProtectedInstall, instancesBoundTo, guard, keepProtectedFields, se
 import { aiContextStatus, prepareAiContext, prepareLauncherWorkspace, writeToolConfigs } from './aiContext'
 import { startAiBridge } from './aiBridge'
 import { syncInstanceShortcuts } from './shortcuts'
+import { afterFpackInstalled } from './bundledPack'
 import { setTelemetryEnabled, startTelemetry } from './telemetry'
 import { setAiLearningEnabled, startAiCommunity } from './aiCommunity'
 import { hasSocialSession } from './socialSession'
@@ -705,6 +706,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         }
       })
       op.done()
+      // El .fpack que trae el instalador propio de un modpack: deja su acceso directo
+      await afterFpackInstalled(fpackPath, instance.id)
     } catch (err) {
       if ((err as Error).name === 'CancelError') {
         op.done('Importación cancelada')

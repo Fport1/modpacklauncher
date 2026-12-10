@@ -8,3 +8,4 @@ dist/
 # Programa auxiliar en Rust (native/)
 native/target/
 native/dist/
+pack-build/

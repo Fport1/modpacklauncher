@@ -1,0 +1,162 @@
+name: Instalador de modpack
+
+# Instalador propio de un modpack (WinterTales-Setup-1.0.0.exe, .dmg para Intel y
+# Apple Silicon, .AppImage): es el launcher con un .fpack dentro. Al abrirlo la
+# primera vez ofrece instalar el modpack y deja su acceso directo en el escritorio.
+# Ver electron-builder.pack.js y src/main/bundledPack.ts.
+#
+# Se lanza a mano (Actions → Instalador de modpack, o `gh workflow run`). Los
+# instaladores quedan como artefactos del run; si se indica `release_repo` y existe
+# el secret PACKS_REPO_TOKEN, se suben además a la release v<version> de ese repo.
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: 'Nombre en los archivos (p. ej. WinterTales)'
+        required: true
+      version:
+        description: 'Versión del modpack (p. ej. 1.0.0)'
+        required: true
+      manifest_url:
+        description: 'URL del modpack.json'
+        required: true
+      access_key:
+        description: 'Clave de acceso del modpack, si tiene'
+        required: false
+        default: ''
+      release_repo:
+        description: 'Repo donde subirlos (p. ej. Fport1/wintertalescliente); vacío = solo artefactos'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  PACK_NAME: ${{ inputs.name }}
+  PACK_VERSION: ${{ inputs.version }}
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm run build:native
+      - name: Escribir el .fpack
+        shell: bash
+        env:
+          MANIFEST_URL: ${{ inputs.manifest_url }}
+          ACCESS_KEY: ${{ inputs.access_key }}
+        run: node -e "const f=require('fs');f.mkdirSync('pack-build',{recursive:true});const o={manifestUrl:process.env.MANIFEST_URL};if(process.env.ACCESS_KEY)o.accessKey=process.env.ACCESS_KEY;f.writeFileSync('pack-build/pack.fpack',JSON.stringify(o))"
+      - run: npm run build && npx electron-builder --win --publish never --config electron-builder.pack.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-windows
+          path: dist/*-Setup-*.exe
+
+  build-mac:
+    runs-on: macos-latest
+    # Dos arquitecturas, cada una con su notarización de hasta 35 minutos
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm run build:native
+      - name: Escribir el .fpack
+        env:
+          MANIFEST_URL: ${{ inputs.manifest_url }}
+          ACCESS_KEY: ${{ inputs.access_key }}
+        run: node -e "const f=require('fs');f.mkdirSync('pack-build',{recursive:true});const o={manifestUrl:process.env.MANIFEST_URL};if(process.env.ACCESS_KEY)o.accessKey=process.env.ACCESS_KEY;f.writeFileSync('pack-build/pack.fpack',JSON.stringify(o))"
+      # Igual que en release.yml: firma con Developer ID y notariza si están los secrets
+      - name: Build macOS
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          npm run build
+          if [ -n "$MAC_CSC_LINK" ] && [ -n "$NOTARY_KEY_ID" ]; then
+            echo "Firmando y notarizando con Developer ID"
+            KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+            echo "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+              -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+            security set-key-partition-list -S apple-tool:,apple:,codesign: \
+              -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            rm -f "$RUNNER_TEMP/cert.p12"
+            export CSC_KEYCHAIN="$KEYCHAIN"
+            CSC_NAME=$(security find-identity -v -p codesigning "$KEYCHAIN" \
+              | head -1 | sed -E 's/.*"Developer ID Application: (.*)".*/\1/')
+            export CSC_NAME
+            printf '%s' "$NOTARY_KEY_CONTENT" > "$RUNNER_TEMP/AuthKey.p8"
+            export NOTARY_KEY="$RUNNER_TEMP/AuthKey.p8"
+          else
+            echo "Sin secrets de Apple: build sin notarizar"
+          fi
+          npx electron-builder --mac --publish never --config electron-builder.pack.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-mac
+          path: dist/*.dmg
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm run build:native
+      - name: Escribir el .fpack
+        env:
+          MANIFEST_URL: ${{ inputs.manifest_url }}
+          ACCESS_KEY: ${{ inputs.access_key }}
+        run: node -e "const f=require('fs');f.mkdirSync('pack-build',{recursive:true});const o={manifestUrl:process.env.MANIFEST_URL};if(process.env.ACCESS_KEY)o.accessKey=process.env.ACCESS_KEY;f.writeFileSync('pack-build/pack.fpack',JSON.stringify(o))"
+      - run: npm run build && npx electron-builder --linux --publish never --config electron-builder.pack.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-linux
+          path: dist/*.AppImage
+
+  upload:
+    needs: [build-windows, build-mac, build-linux]
+    if: ${{ inputs.release_repo != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Subir a la release del modpack
+        env:
+          GH_TOKEN: ${{ secrets.PACKS_REPO_TOKEN }}
+          REPO: ${{ inputs.release_repo }}
+          TAG: v${{ inputs.version }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "Sin PACKS_REPO_TOKEN: los instaladores quedan como artefactos del run"; exit 0; fi
+          ls -la dist
+          gh release upload "$TAG" dist/* --repo "$REPO" --clobber
