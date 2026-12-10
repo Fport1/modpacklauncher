@@ -230,6 +230,9 @@ const api = {
       protection?: import('../shared/types').ModpackProtection
     }) => ipcRenderer.invoke('modpacks:export', params) as Promise<string>,
     // Qué se puede exportar, explicado (modo fácil)
+    exportHistory: (instanceId: string, repoName: string) => ipcRenderer.invoke('modpacks:export-history', instanceId, repoName) as Promise<string[]>,
+    exportConfigGet: (instanceId: string) => ipcRenderer.invoke('modpacks:export-config-get', instanceId) as Promise<unknown | null>,
+    exportConfigSave: (instanceId: string, config: unknown) => ipcRenderer.invoke('modpacks:export-config-save', instanceId, config) as Promise<void>,
     exportPlan: (instanceId: string) => ipcRenderer.invoke('modpacks:export-plan', instanceId) as Promise<{
       categories: { path: string; label: string; hint: string; size: number; files: number; group: 'content' | 'world' | 'personal' }[]
       worlds: { name: string; path: string; size: number }[]

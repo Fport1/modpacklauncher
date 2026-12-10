@@ -65,6 +65,17 @@ export default function ServerContentPanel({ info, slot, host, onLog, onRedetect
   const [side, setSide] = useState<'all' | 'client' | 'server' | 'both' | 'unknown' | 'updates'>('all')
   const [browser, setBrowser] = useState<{ detail?: ProjectRef; tab?: DetailTab } | null>(null)
   const [override, setOverride] = useState<{ loader: string; minecraft: string } | null>(null)
+  // Versiones de Minecraft para elegir en la corrección manual (antes había que escribirla a mano)
+  const [mcVersions, setMcVersions] = useState<string[]>([])
+  const [showSnapshots, setShowSnapshots] = useState(false)
+  const [allMc, setAllMc] = useState<Array<{ id: string; type: string }>>([])
+  useEffect(() => {
+    if (!override || allMc.length) return
+    window.api.launcher.getMcVersions().then(setAllMc).catch(() => {})
+  }, [override, allMc.length])
+  useEffect(() => {
+    setMcVersions(allMc.filter((v) => showSnapshots || v.type === 'release').map((v) => v.id))
+  }, [allMc, showSnapshots])
   const [warn, setWarn] = useState<{ title: string; resolve: (ok: boolean) => void } | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -397,10 +408,19 @@ export default function ServerContentPanel({ info, slot, host, onLog, onRedetect
               ))}
             </div>
             <label className="block">
-              <span className="text-xs text-text-muted">Versión de Minecraft</span>
-              <input value={override.minecraft} onChange={(e) => setOverride({ ...override, minecraft: e.target.value.trim() })}
-                placeholder="1.21.1"
-                className="mt-1 w-full bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary outline-none focus:border-accent/60" />
+              <span className="flex items-center text-xs text-text-muted">Versión de Minecraft
+                <span className="ml-auto flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={showSnapshots} onChange={(e) => setShowSnapshots(e.target.checked)} className="accent-accent" />
+                  Snapshots
+                </span>
+              </span>
+              <select value={override.minecraft} onChange={(e) => setOverride({ ...override, minecraft: e.target.value })}
+                className="mt-1 w-full bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary outline-none focus:border-accent/60">
+                <option value="">{mcVersions.length ? 'Elige una versión' : 'Cargando versiones…'}</option>
+                {/* La detectada aunque no salga en la lista (p. ej. una snapshot con el filtro puesto) */}
+                {override.minecraft && !mcVersions.includes(override.minecraft) && <option value={override.minecraft}>{override.minecraft}</option>}
+                {mcVersions.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
             </label>
             <div className="flex items-center gap-2">
               {info?.manual && (

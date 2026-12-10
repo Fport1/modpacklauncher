@@ -6,6 +6,24 @@ import QRDisplay from './QRDisplay'
 import ExportProtection, { EMPTY_PROTECTION, protectionProblem, toProtection, type ProtectionDraft } from './export/ExportProtection'
 import { ExportContentPicker, ExportStartOptions, ExportStartPicker, presetFor, toGameOptions, NO_GROUPS, type ExportPlanData, type ExportStart, type StartOptions } from './export/ExportEasy'
 import G from './ui/Glyph'
+import type { PublishedModpack } from '../../../shared/types'
+import { latestVersion, resolveNextVersion, suggestNext, formatModpackVersion, type VersionChannel } from '../../../shared/modpackVersion'
+
+/** Lo que se eligió al exportar esta instancia la última vez (se guarda en el proceso principal). */
+interface SavedExportConfig {
+  name: string
+  description: string
+  repoName: string
+  accessKey?: string
+  mode: 'easy' | 'advanced'
+  start: ExportStart
+  chosen: string[]
+  worlds: string[]
+  startOpts: StartOptions
+  protection: ProtectionDraft
+  selected: string[]
+  channel?: VersionChannel
+}
 
 interface Props {
   instance: Instance
@@ -205,6 +223,13 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   const [startOpts, setStartOpts] = useState<StartOptions>({ controls: 'default', groups: { ...NO_GROUPS }, activePacks: false, serverList: false })
   const [protection, setProtection] = useState<ProtectionDraft>(EMPTY_PROTECTION)
 
+  // Versiones (alpha → beta → release, nunca hacia atrás) y lo recordado de la última vez
+  const [channel, setChannel] = useState<VersionChannel>('release')
+  const [history, setHistory] = useState<string[]>([])
+  const [versionTouched, setVersionTouched] = useState(false)
+  const [configLoaded, setConfigLoaded] = useState(false)
+  const [remembered, setRemembered] = useState(false)
+
   // Export state
   const [accessKey, setAccessKey] = useState('')
   const [showKey, setShowKey] = useState(false)
@@ -235,13 +260,68 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       setRootEntries(entries)
       setLoadingRoot(false)
     }).catch(() => setLoadingRoot(false))
-    window.api.modpacks.exportPlan(instance.id).then(p => {
-      setPlan(p)
-      setChosen(new Set(p.categories.filter(c => c.group === 'content').map(c => c.path)))
-      setStartOpts(presetFor('fresh', p))
-    }).catch(() => setMode('advanced'))
+    Promise.all([
+      window.api.modpacks.exportPlan(instance.id).catch(() => null),
+      window.api.modpacks.exportConfigGet(instance.id).catch(() => null) as Promise<SavedExportConfig | null>,
+      window.api.modpacks.getPublished().catch(() => []) as Promise<PublishedModpack[]>,
+    ]).then(([p, saved, published]) => {
+      if (p) {
+        setPlan(p)
+        setChosen(new Set(p.categories.filter(c => c.group === 'content').map(c => c.path)))
+        setStartOpts(presetFor('fresh', p))
+      } else setMode('advanced')
+      // Lo mismo que la última vez que se exportó esta instancia
+      if (saved) {
+        setName(saved.name); setDescription(saved.description); setRepoName(saved.repoName)
+        setAccessKey(saved.accessKey ?? ''); setMode(p ? saved.mode : 'advanced'); setStart(saved.start)
+        // Solo lo que sigue existiendo (una carpeta o un mundo pueden haberse borrado)
+        const cats = new Set(p?.categories.map(c => c.path) ?? [])
+        const ws = new Set(p?.worlds.map(w => w.path) ?? [])
+        setChosen(new Set(saved.chosen.filter(c => cats.has(c))))
+        setWorlds(new Set(saved.worlds.filter(w => ws.has(w))))
+        setStartOpts(saved.startOpts)
+        setProtection(saved.protection)
+        setSelected(new Set(saved.selected))
+        setChannel(saved.channel ?? 'release')
+        setRemembered(true)
+      } else {
+        // Sin configuración guardada pero ya publicada antes (versiones anteriores del launcher)
+        const prev = published.find(x => x.instanceId === instance.id)
+        if (prev) {
+          setName(prev.name)
+          setAccessKey(prev.accessKey ?? '')
+          const repo = prev.url.match(/raw\.githubusercontent\.com\/[^/]+\/([^/]+)\//i)?.[1]
+          if (repo) setRepoName(repo)
+        }
+      }
+      setConfigLoaded(true)
+    })
     return () => { unsubRef.current?.() }
   }, [instance.id])
+
+  // Versiones ya publicadas de este modpack (aquí y en su repositorio de GitHub)
+  useEffect(() => {
+    if (!configLoaded || !repoName.trim()) return
+    let cancel = false
+    const t = setTimeout(() => {
+      window.api.modpacks.exportHistory(instance.id, repoName.trim()).then(h => {
+        if (cancel) return
+        setHistory(h)
+        // Propuesta de números solo si no se han tocado a mano
+        if (!versionTouched) setVersion(suggestNext(h, channel))
+      }).catch(() => {})
+    }, 400)
+    return () => { cancel = true; clearTimeout(t) }
+  }, [configLoaded, repoName, instance.id])
+
+  function pickChannel(c: VersionChannel): void {
+    setChannel(c)
+    if (!versionTouched) setVersion(suggestNext(history, c))
+  }
+
+  const resolved = resolveNextVersion(history, version, channel)
+  const finalVersion = 'version' in resolved ? resolved.version : null
+  const lastPublished = latestVersion(history)
 
   function pickStart(s: ExportStart): void {
     setStart(s)
@@ -325,6 +405,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   async function handleExport() {
     if (!hasToken) { setError('Conecta tu cuenta de GitHub en Ajustes › Cuentas primero.'); return }
     if (!name.trim() || !version.trim() || !repoName.trim()) { setError('Rellena todos los campos obligatorios.'); return }
+    if (!finalVersion) { setError('error' in resolved ? resolved.error : 'Versión no válida'); return }
     const paths = mode === 'easy' ? [...chosen, ...worlds] : [...selected]
     if (paths.length === 0) { setError('Elige al menos qué incluir.'); return }
     const protProblem = protectionProblem(protection)
@@ -341,7 +422,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       const url = await window.api.modpacks.export({
         instanceId: instance.id,
         name: name.trim(),
-        version: version.trim(),
+        version: finalVersion,
         description: description.trim(),
         changelog: changelog.trim(),
         repoName: repoName.trim(),
@@ -357,6 +438,14 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       })
       setResultUrl(url)
       setProgress(null)
+      setHistory(h => [...h, finalVersion])
+      // La próxima vez se abre con lo mismo
+      const config: SavedExportConfig = {
+        name: name.trim(), description: description.trim(), repoName: repoName.trim(),
+        accessKey: accessKey.trim() || undefined, mode, start,
+        chosen: [...chosen], worlds: [...worlds], startOpts, protection, selected: [...selected], channel,
+      }
+      window.api.modpacks.exportConfigSave(instance.id, config).catch(() => {})
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Error al exportar')
       setProgress(null)
@@ -393,6 +482,13 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         </div>
 
         <div className="flex-1 overflow-y-auto min-h-0 px-5 pb-5 space-y-4">
+
+          {remembered && !resultUrl && (
+            <div className="flex items-center gap-2 bg-accent/10 border border-accent/30 rounded-xl px-3 py-2 text-xs text-text-secondary">
+              <G n="check" className="text-accent" />
+              Con lo mismo que la última vez que exportaste esta instancia. Solo cambia la versión y el changelog.
+            </div>
+          )}
 
           {/* No token warning */}
           {!hasToken && (
@@ -540,9 +636,33 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                 </div>
                 <div>
                   <label className="block text-xs text-text-muted mb-1">Versión *</label>
-                  <input value={version} onChange={e => setVersion(e.target.value)} placeholder="1.0.0"
-                    className="w-full bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent" />
+                  <input value={version} onChange={e => { setVersion(e.target.value); setVersionTouched(true) }} placeholder="1.0.0"
+                    className={`w-full bg-bg-primary border rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none ${finalVersion ? 'border-border focus:border-accent' : 'border-red-500/60'}`} />
                 </div>
+              </div>
+
+              {/* Canal y versión final: nunca igual ni anterior a la última publicada */}
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-text-muted">Tipo</span>
+                  {(['alpha', 'beta', 'release'] as const).map(c => (
+                    <button key={c} type="button" onClick={() => pickChannel(c)} disabled={isExporting}
+                      className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors ${channel === c
+                        ? c === 'alpha' ? 'bg-orange-500/15 border-orange-500/50 text-orange-300'
+                          : c === 'beta' ? 'bg-sky-500/15 border-sky-500/50 text-sky-300'
+                            : 'bg-accent/15 border-accent/50 text-accent'
+                        : 'border-border text-text-secondary hover:text-text-primary'}`}>
+                      {c === 'alpha' ? 'Alpha' : c === 'beta' ? 'Beta' : 'Release'}
+                    </button>
+                  ))}
+                  {finalVersion && <span className="ml-auto text-xs text-text-secondary">Se publicará como <b className="text-text-primary">v{finalVersion}</b></span>}
+                </div>
+                <p className={`text-[11px] mt-1.5 ${finalVersion ? 'text-text-muted' : 'text-red-400'}`}>
+                  {!finalVersion && 'error' in resolved ? resolved.error
+                    : lastPublished ? `Última publicada: v${formatModpackVersion(lastPublished)}. Se avanza alpha → beta → release, sin volver atrás.`
+                      : 'Primera versión de este modpack.'}
+                  {channel !== 'release' && finalVersion && ' Las alpha y beta salen como versión de prueba en GitHub.'}
+                </p>
               </div>
 
               <div>

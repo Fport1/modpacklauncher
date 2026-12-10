@@ -90,6 +90,18 @@ export async function detectServer(root: string, list: Lister, read: Reader): Pr
   const libs = hasDir('libraries') ? await safeList(join(root, 'libraries')) : []
   const libNet = libs.some((e) => e.name === 'net') ? await safeList(join(root, 'libraries/net')) : []
   const libNames = new Set(libNet.map((e) => e.name))
+  // Quilt instala en libraries/org/quiltmc
+  const libOrg = libs.some((e) => e.name === 'org') ? await safeList(join(root, 'libraries/org')) : []
+  const hasQuiltLibs = libOrg.some((e) => e.name === 'quiltmc')
+  // Los lanzadores de Fabric/Quilt (fabric-server-mc.1.21.1-loader.0.16.10-launcher.1.0.1.jar…).
+  // Por FTP las carpetas ocultas (.fabric) muchas veces no se ven, así que no basta con ellas.
+  const rootJars = entries.filter((e) => !e.isDir && /\.jar$/i.test(e.name)).map((e) => e.name)
+  const fabricJar = rootJars.find((n) => /^fabric-server/i.test(n))
+  const quiltJar = rootJars.find((n) => /^quilt-server/i.test(n))
+  if (!minecraft) {
+    const fromJar = /-mc\.?([0-9]+\.[0-9]+(?:\.[0-9]+)?)/i.exec(fabricJar ?? quiltJar ?? '')
+    if (fromJar) { minecraft = fromJar[1]; evidence.push(`Versión ${minecraft} según ${fabricJar ?? quiltJar}`) }
+  }
   if (!minecraft && libNames.has('minecraft')) {
     const server = await safeList(join(root, 'libraries/net/minecraft/server'))
     const ver = server.filter((e) => e.isDir).map((e) => e.name).find((n) => /^\d+\.\d+/.test(n))
@@ -118,10 +130,12 @@ export async function detectServer(root: string, list: Lister, read: Reader): Pr
     modLoader = 'neoforge'; evidence.push('libraries/net/neoforged')
   } else if (libNames.has('minecraftforge')) {
     modLoader = 'forge'; evidence.push('libraries/net/minecraftforge')
-  } else if (hasDir('.quilt') || hasFile('quilt-server-launch.jar')) {
-    modLoader = 'quilt'; evidence.push('archivos de Quilt')
-  } else if (hasDir('.fabric') || hasFile('fabric-server-launch.jar') || hasFile('fabric-server-launcher.properties')) {
-    modLoader = 'fabric'; evidence.push(hasDir('.fabric') ? 'carpeta .fabric' : 'lanzador de Fabric')
+  } else if (hasDir('.quilt') || hasFile('quilt-server-launch.jar') || hasQuiltLibs || quiltJar) {
+    modLoader = 'quilt'; evidence.push(hasQuiltLibs ? 'libraries/org/quiltmc' : 'archivos de Quilt')
+  } else if (hasDir('.fabric') || hasFile('fabric-server-launch.jar') || hasFile('fabric-server-launcher.properties') || libNames.has('fabricmc') || fabricJar) {
+    modLoader = 'fabric'; evidence.push(libNames.has('fabricmc') ? 'libraries/net/fabricmc' : hasDir('.fabric') ? 'carpeta .fabric' : 'lanzador de Fabric')
+  } else if (/Loading Minecraft \S+ with Fabric Loader/i.test(logText)) {
+    modLoader = 'fabric'; evidence.push('arranque de Fabric en el registro')
   } else if (/Quilt Loader/i.test(logText)) {
     modLoader = 'quilt'; evidence.push('Quilt en el registro')
   } else if (/Fabric Loader/i.test(logText)) {

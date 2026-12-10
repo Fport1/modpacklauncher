@@ -27,6 +27,9 @@ const ASSET: Record<string, string> = {
   'win32-x64': 'horizon-windows-x64.zip',
   'linux-x64': 'horizon-linux-x86_64.tar.gz',
   'darwin-arm64': 'horizon-macos-arm64.zip',
+  // Desde las nightly de noviembre de 2026 también hay para Mac Intel y Windows ARM
+  'darwin-x64': 'horizon-macos-x64.zip',
+  'win32-arm64': 'horizon-windows-arm64.zip',
 }
 
 export function horizonSupported(): boolean {
@@ -54,7 +57,7 @@ export async function horizonReleases(repos: string[] = HORIZON_REPOS): Promise<
   const useCache = repos === HORIZON_REPOS
   if (useCache && cache && Date.now() - cache.at < 10 * 60_000) return cache.list
   const asset = ASSET[`${process.platform}-${process.arch}`]
-  if (!asset) throw new Error('Horizon todavía no tiene versión para este sistema (hay para Windows x64, Linux x64 y Mac con Apple Silicon).')
+  if (!asset) throw new Error('Horizon todavía no tiene versión para este sistema (hay para Windows, Linux x64 y Mac).')
   for (const repo of repos) {
     try {
       const r = await axios.get(`https://api.github.com/repos/${repo}/releases?per_page=30`, {

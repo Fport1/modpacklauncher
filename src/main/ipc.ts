@@ -11,8 +11,9 @@ import JsonStore from './store'
 import { loginMicrosoft, loginOffline, isTokenExpired, refreshMicrosoftToken } from './auth'
 import { checkJavaStatus, ensureJava } from './java'
 import { checkForUpdates, openDownloadPage, downloadAndInstall } from './updater'
-import { exportModpack, exportPlan, getPublishedModpacks, savePublishedModpack, deletePublishedModpack, readFpackManifest, readFpackUrlFormat, fetchManifest, importFpack, installModpack, saveFpackLocally, updateModpack, compareVersions, installMrpackFiles } from './modpacks'
+import { exportHistory, getExportConfig, saveExportConfig, exportModpack, exportPlan, getPublishedModpacks, savePublishedModpack, deletePublishedModpack, readFpackManifest, readFpackUrlFormat, fetchManifest, importFpack, installModpack, saveFpackLocally, updateModpack, compareVersions, installMrpackFiles } from './modpacks'
 import type { ExportParams } from './modpacks'
+import { formatModpackVersion, parseModpackVersion, resolveNextVersion } from '../shared/modpackVersion'
 import type { PublishedModpack } from '../shared/types'
 import type { UpdateManifest } from './updater'
 import {
@@ -635,11 +636,26 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
   })
 
   ipcMain.handle('modpacks:export-plan', (_e, instanceId: string) => exportPlan(instanceId))
+  // Versiones ya publicadas y lo elegido la última vez (para no configurar de cero cada vez)
+  ipcMain.handle('modpacks:export-history', (_e, instanceId: string, repoName: string) =>
+    exportHistory(instanceId, repoName, getSettings().githubToken || githubTokenForMain()))
+  ipcMain.handle('modpacks:export-config-get', (_e, instanceId: string) => getExportConfig(instanceId))
+  ipcMain.handle('modpacks:export-config-save', (_e, instanceId: string, config: unknown) => saveExportConfig(instanceId, config))
   ipcMain.handle('modpacks:export', async (e, params: ExportParams) => {
     await guard(params.instanceId, 'export')
     // Sin token antiguo en Ajustes se usa la cuenta de GitHub conectada (la clave no pasa por la ventana)
     if (!params.githubToken) params = { ...params, githubToken: githubTokenForMain() ?? '' }
     if (!params.githubToken) throw new Error('Conecta tu cuenta de GitHub en Ajustes › Cuentas para publicar.')
+    // Nunca una versión igual o anterior a la última publicada (alpha → beta → release)
+    {
+      const history = await exportHistory(params.instanceId, params.repoName, params.githubToken)
+      const p = parseModpackVersion(params.version)
+      if (!p) throw new Error('La versión tiene que ser como 1.2.0, 1.2.0-alpha o 1.2.0-beta.')
+      const check = resolveNextVersion(history, p.core.join('.'), p.channel)
+      if ('error' in check) throw new Error(check.error)
+      if (check.version !== formatModpackVersion(p)) throw new Error(`Esa versión ya está publicada; la siguiente sería ${check.version}.`)
+      params = { ...params, version: check.version }
+    }
     const op = makeOpEmitter(`Exportando ${params.name}`, 'export-modpack')
     try {
       const url = await exportModpack(params, (message, current, total) => {

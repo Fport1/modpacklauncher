@@ -12,6 +12,7 @@ import { checkCancel } from './cancelToken'
 import { safeJoin, trySafeJoin } from './paths'
 import { checkProtectedInstall, decryptPackZip, encryptPackZip, isProtected, protectInstance } from './protection'
 import { nativeAvailable, nativeZipCreate, nativeZipExtract } from './native'
+import { compareParsed, parseModpackVersion } from '../shared/modpackVersion'
 
 // ── URL normalizer ──────────────────────────────────────────────────────────
 
@@ -354,6 +355,9 @@ export async function updateModpack(
 // ── Version compare ────────────────────────────────────────────────────────
 
 export function compareVersions(a: string, b: string): number {
+  // Las de siempre (1.2.0, 1.2.0-alpha, 1.2.0-beta.2): alpha < beta < release
+  const pa = parseModpackVersion(a), pb = parseModpackVersion(b)
+  if (pa && pb) return compareParsed(pa, pb)
   const parse = (v: string) => {
     const [core, ...rest] = v.trim().split('-')
     const nums = core.split('.').map(p => {
@@ -692,9 +696,11 @@ async function ensureRepo(owner: string, repoName: string, token: string): Promi
 }
 
 async function createGhRelease(owner: string, repo: string, version: string, changelog: string, token: string, branch: string): Promise<{ id: number }> {
+  // Las alpha y beta van como «prerelease»: la última release de GitHub (la que enlaza la web) sigue siendo la estable
+  const prerelease = (parseModpackVersion(version)?.channel ?? 'release') !== 'release'
   return await ghRequest('POST', `https://api.github.com/repos/${owner}/${repo}/releases`, token, {
     tag_name: `v${version}`, name: `v${version}`, body: changelog || '',
-    target_commitish: branch, draft: false, prerelease: false
+    target_commitish: branch, draft: false, prerelease
   })
 }
 
@@ -859,6 +865,50 @@ export async function savePublishedModpack(modpack: PublishedModpack): Promise<v
 export async function deletePublishedModpack(id: string): Promise<void> {
   const list = await getPublishedModpacks()
   await fs.writeJson(getPublishedModpacksPath(), list.filter(m => m.id !== id), { spaces: 2 })
+}
+
+// ── Lo que se eligió la última vez al exportar cada instancia ──────────────
+//
+// Al volver a exportar la misma instancia se abre con lo mismo (qué se incluye, ajustes
+// iniciales, protección, nombre, repositorio, clave…) en vez de empezar de cero. Lo que
+// se guarda lo decide la ventana de exportar; aquí solo se guarda tal cual.
+
+function exportConfigsPath(): string {
+  return path.join(app.getPath('userData'), 'export-configs.json')
+}
+
+export async function getExportConfig(instanceId: string): Promise<unknown | null> {
+  const all = await fs.readJson(exportConfigsPath()).catch(() => ({})) as Record<string, unknown>
+  return all[instanceId] ?? null
+}
+
+export async function saveExportConfig(instanceId: string, config: unknown): Promise<void> {
+  const all = await fs.readJson(exportConfigsPath()).catch(() => ({})) as Record<string, unknown>
+  all[instanceId] = config
+  await fs.writeJson(exportConfigsPath(), all, { spaces: 2 })
+}
+
+const repoOfUrl = (url: string): string | null =>
+  url.match(/raw\.githubusercontent\.com\/[^/]+\/([^/]+)\//i)?.[1]?.toLowerCase() ?? null
+
+/**
+ * Versiones ya publicadas de un modpack: las apuntadas en este equipo y las releases del
+ * repositorio en GitHub (por si se publicó desde otro equipo). Sin red, solo las de aquí.
+ */
+export async function exportHistory(instanceId: string, repoName: string, token?: string | null): Promise<string[]> {
+  const repo = repoName.trim().toLowerCase()
+  const versions = new Set<string>()
+  for (const p of await getPublishedModpacks()) {
+    if (p.instanceId === instanceId || (repo && repoOfUrl(p.url) === repo)) versions.add(p.version)
+  }
+  if (token && repo) {
+    try {
+      const user = await ghRequest<{ login: string }>('GET', 'https://api.github.com/user', token)
+      const releases = await ghRequest<{ tag_name: string }[]>('GET', `https://api.github.com/repos/${user.login}/${repo}/releases?per_page=100`, token)
+      for (const r of releases) versions.add(r.tag_name.replace(/^v/i, ''))
+    } catch { /* repositorio nuevo o sin red */ }
+  }
+  return [...versions]
 }
 
 // ── Modrinth .mrpack installer ─────────────────────────────────────────────
