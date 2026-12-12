@@ -125,7 +125,8 @@ async function encryptFile(src: string, dst: string, key: Buffer): Promise<void>
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
   await fs.ensureDir(path.dirname(dst))
-  const tmp = `${dst}.tmp`
+  // Nombre propio por llamada: dos cifrados del mismo archivo nunca escriben en el mismo temporal
+  const tmp = `${dst}.${crypto.randomBytes(4).toString('hex')}.tmp`
   // Formato: [iv 12][datos cifrados][etiqueta 16]
   await new Promise<void>((resolve, reject) => {
     const out = fs.createWriteStream(tmp)
@@ -155,7 +156,7 @@ async function decryptFile(src: string, dst: string, key: Buffer): Promise<void>
   const d = crypto.createDecipheriv('aes-256-gcm', key, head)
   d.setAuthTag(tail)
   await fs.ensureDir(path.dirname(dst))
-  const tmp = `${dst}.part`
+  const tmp = `${dst}.${crypto.randomBytes(4).toString('hex')}.part`
   if (size === 28) {
     d.final()
     await fs.writeFile(tmp, Buffer.alloc(0))
@@ -191,6 +192,30 @@ async function walk(dir: string, base: string, out: string[] = []): Promise<stri
 }
 
 // ── Sellar y abrir la bóveda ────────────────────────────────────────────────
+
+/**
+ * Una sola operación con la bóveda de cada instancia a la vez. Antes, actualizar y pulsar
+ * Jugar (o cerrar el juego) a la vez podía cifrar el mismo archivo dos veces en paralelo y
+ * dejarlo dañado: desde entonces cada intento fallaba con «Unsupported state or unable to
+ * authenticate data».
+ */
+const vaultQueues = new Map<string, Promise<unknown>>()
+function vaultExclusive<T>(instanceId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = vaultQueues.get(instanceId) ?? Promise.resolve()
+  const run = prev.catch(() => {}).then(fn)
+  const tail = run.catch(() => {})
+  vaultQueues.set(instanceId, tail)
+  void tail.then(() => { if (vaultQueues.get(instanceId) === tail) vaultQueues.delete(instanceId) })
+  return run
+}
+
+/**
+ * Para rehacer los archivos de la bóveda que estén dañados: se vuelven a sacar del
+ * modpack publicado. Lo pone modpacks.ts (aquí no se importa para no hacer un ciclo).
+ */
+let restoreFromPack: ((instanceId: string) => Promise<string[]>) | null = null
+/** fn devuelve los mods («mods/…») que trae el modpack. */
+export function setVaultRestorer(fn: (instanceId: string) => Promise<string[]>): void { restoreFromPack = fn }
 
 /** Cifra mods y config en la bóveda y los quita de la carpeta del juego. */
 async function seal(rec: LockRecord): Promise<void> {
@@ -232,13 +257,37 @@ async function unseal(rec: LockRecord): Promise<void> {
     // Lo que alguien haya metido a mano en mods/ no entra en la partida
     await fs.emptyDir(path.join(gameDir, 'mods')).catch(() => {})
   }
+  // Lo que no se pueda descifrar (dañado o perdido) se apunta y se rehace después desde el modpack
+  const damaged: VaultEntry[] = []
   for (const e of rec.index) {
     const blob = path.join(vaultDir(rec.instanceId), `${e.blob}.bin`)
-    if (!(await fs.pathExists(blob))) throw new Error('A la bóveda de este modpack protegido le faltan archivos: reinstálalo.')
-    await decryptFile(blob, path.join(gameDir, e.rel), key)
+    try {
+      if (!(await fs.pathExists(blob))) throw new Error('falta')
+      await decryptFile(blob, path.join(gameDir, e.rel), key)
+    } catch (err) {
+      console.warn(`[Protección] ${e.rel} no se pudo sacar de la bóveda: ${(err as Error).message}`)
+      damaged.push(e)
+      await fs.remove(blob).catch(() => {})
+    }
+  }
+  if (damaged.length) {
+    const gone = new Set(damaged.map((d) => d.blob))
+    rec.index = rec.index.filter((e) => !gone.has(e.blob))
   }
   rec.unsealed = true
   await writeLock(rec)
+  if (damaged.length) {
+    console.warn(`[Protección] ${damaged.length} archivos dañados en la bóveda de ${rec.instanceId}: se rehacen desde el modpack`)
+    if (!restoreFromPack) throw new Error('Faltan archivos del modpack protegido: reinstálalo.')
+    try {
+      const mods = await restoreFromPack(rec.instanceId)
+      // Puede ser una versión más nueva: sus mods también son del modpack
+      rec.packMods = [...new Set([...rec.packMods, ...mods])]
+      await writeLock(rec)
+    } catch (err) {
+      throw new Error(`Faltan ${damaged.length} archivos del modpack y no se pudieron volver a descargar (${(err as Error).message}). Prueba otra vez con conexión.`)
+    }
+  }
 }
 
 // ── Instalaciones ya hechas ─────────────────────────────────────────────────
@@ -352,6 +401,8 @@ async function syncPublicInfo(rec: LockRecord): Promise<void> {
  * acabar. En instancias sin protección no hace nada.
  */
 export async function withUnsealed<T>(instanceId: string, fn: () => Promise<T>, opts: { packModsFromGameDir?: boolean } = {}): Promise<T> {
+  if (!(await isProtected(instanceId))) return fn()
+  return vaultExclusive(instanceId, async () => {
   const rec = await readLock(instanceId)
   if (!rec) return fn()
   await unseal(rec)
@@ -366,25 +417,34 @@ export async function withUnsealed<T>(instanceId: string, fn: () => Promise<T>, 
     }
     await seal(fresh).catch((e) => console.error('[Protección] No se pudo volver a cifrar la bóveda:', e))
   }
+  })
 }
 
 /** Abre la bóveda para jugar; la cierra `resealAfterGame` cuando el juego termina. */
 export async function unsealForGame(instanceId: string): Promise<void> {
-  const rec = await readLock(instanceId)
-  if (rec) await unseal(rec)
+  if (!(await isProtected(instanceId))) return
+  await vaultExclusive(instanceId, async () => {
+    const rec = await readLock(instanceId)
+    if (rec) await unseal(rec)
+  })
 }
 
 export async function resealAfterGame(instanceId: string): Promise<void> {
-  const rec = await readLock(instanceId)
-  if (rec?.unsealed) await seal(rec).catch((e) => console.error('[Protección] No se pudo volver a cifrar la bóveda:', e))
+  if (!(await isProtected(instanceId))) return
+  await vaultExclusive(instanceId, async () => {
+    const rec = await readLock(instanceId)
+    if (rec?.unsealed) await seal(rec).catch((e) => console.error('[Protección] No se pudo volver a cifrar la bóveda:', e))
+  })
 }
 
 /** Al arrancar el launcher: si quedó algo descifrado (se cerró con el juego abierto), se cifra. */
 export async function resealLeftovers(isRunning: (id: string) => boolean): Promise<void> {
   for (const inst of await loadInstances()) {
     if (isRunning(inst.id)) continue
-    const rec = await readLock(inst.id)
-    if (rec?.unsealed) await seal(rec).catch(() => {})
+    await vaultExclusive(inst.id, async () => {
+      const rec = await readLock(inst.id)
+      if (rec?.unsealed && !isRunning(inst.id)) await seal(rec).catch(() => {})
+    })
   }
 }
 

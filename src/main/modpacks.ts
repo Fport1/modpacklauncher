@@ -10,7 +10,7 @@ import { downloadFile, fileMatchesHash, fileExists } from './downloader'
 import type { ProgressCallback } from './downloader'
 import { checkCancel } from './cancelToken'
 import { safeJoin, trySafeJoin } from './paths'
-import { checkProtectedInstall, decryptPackZip, encryptPackZip, isProtected, protectInstance } from './protection'
+import { checkProtectedInstall, decryptPackZip, encryptPackZip, isProtected, protectInstance, setVaultRestorer } from './protection'
 import { nativeAvailable, nativeZipCreate, nativeZipExtract } from './native'
 import { compareParsed, parseModpackVersion } from '../shared/modpackVersion'
 import { applyPackJava } from './packJava'
@@ -68,8 +68,17 @@ async function downloadPackZip(manifest: ModpackManifest, dest: string, onProgre
   await downloadFile(normalizeUrl(manifest.filesZip!), raw, (c, t, _name, detail) =>
     onProgress?.(c, t, label, { ...detail, phase: label }))
   if (manifest.filesZipCipher) {
-    try { await decryptPackZip(raw, dest, manifest.filesZipCipher) }
-    finally { await fs.remove(raw).catch(() => {}) }
+    try {
+      await decryptPackZip(raw, dest, manifest.filesZipCipher)
+    } catch (e) {
+      // Llegó dañado (p. ej. una conexión que se corta y se retoma mal): otra vez, desde cero
+      console.warn('[modpack] files.zip no se pudo descifrar, se vuelve a descargar entero:', (e as Error).message)
+      await fs.remove(raw).catch(() => {})
+      await fs.remove(dest).catch(() => {})
+      await downloadFile(normalizeUrl(manifest.filesZip!), raw, (c, t, _name, detail) =>
+        onProgress?.(c, t, label, { ...detail, phase: label }))
+      await decryptPackZip(raw, dest, manifest.filesZipCipher)
+    } finally { await fs.remove(raw).catch(() => {}) }
   }
 }
 
@@ -259,6 +268,18 @@ export async function installModpack(
   onProgress?.(2, 2, '¡Modpack instalado!')
   return { javaWarning }
 }
+
+// Archivos dañados en la bóveda de un modpack protegido: se vuelven a sacar del modpack
+// publicado (la última versión, que queda como la instalada)
+setVaultRestorer(async (instanceId) => {
+  const inst = (await loadInstances()).find((i) => i.id === instanceId)
+  if (!inst?.modpackUrl) throw new Error('la instancia no tiene el enlace del modpack')
+  const manifest = await fetchManifest(inst.modpackUrl, inst.modpackKey)
+  await installModpack(instanceId, manifest)
+  const fresh = (await loadInstances()).find((i) => i.id === instanceId)
+  if (fresh) await updateInstance({ ...fresh, modpackVersion: manifest.version })
+  return getEffectiveFiles(manifest).map((f) => f.path).filter((x) => x.startsWith('mods/'))
+})
 
 // ── Update (delta) ─────────────────────────────────────────────────────────
 
