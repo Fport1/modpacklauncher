@@ -65,3 +65,61 @@ pub fn run(ctx: &Ctx, args: Value) -> Res {
         .collect();
     Ok(Value::Array(out))
 }
+
+#[derive(Deserialize)]
+struct FpArgs {
+    files: Vec<String>,
+}
+
+/// Huella de CurseForge: MurmurHash2 de 32 bits (semilla 1) sobre los bytes del archivo
+/// quitando tabuladores, saltos de línea y espacios. Igual que `cfFingerprint` en curseforge.ts.
+pub fn murmur2_cf(data: &[u8]) -> u32 {
+    let filtered: Vec<u8> = data.iter().copied().filter(|&b| !matches!(b, 9 | 10 | 13 | 32)).collect();
+    const M: u32 = 0x5bd1_e995;
+    let len = filtered.len();
+    let mut h: u32 = 1 ^ (len as u32);
+    let mut chunks = filtered.chunks_exact(4);
+    for c in &mut chunks {
+        let mut k = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        k = k.wrapping_mul(M);
+        k ^= k >> 24;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M) ^ k;
+    }
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        if rest.len() >= 3 {
+            h ^= (rest[2] as u32) << 16;
+        }
+        if rest.len() >= 2 {
+            h ^= (rest[1] as u32) << 8;
+        }
+        h ^= rest[0] as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
+/// Huellas de CurseForge de muchos archivos a la vez; null si no se puede leer o pasa de 300 MB.
+pub fn cf_fingerprints(ctx: &Ctx, args: Value) -> Res {
+    let a: FpArgs = arg(args)?;
+    let total = a.files.len() as u64;
+    let done = AtomicU64::new(0);
+    let out: Vec<Value> = a
+        .files
+        .par_iter()
+        .map(|p| {
+            let r = match std::fs::metadata(p) {
+                Ok(m) if m.len() <= 300 * 1024 * 1024 => std::fs::read(p).map(|d| json!(murmur2_cf(&d))).unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            ctx.progress(n, total, p);
+            r
+        })
+        .collect();
+    Ok(Value::Array(out))
+}

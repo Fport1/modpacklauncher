@@ -116,6 +116,10 @@ export interface HashResult { exists: boolean; size: number; hash: string | null
 export const nativeHash = (files: { path: string; algo?: 'sha1' | 'sha256' }[], onProgress?: (p: NativeProgress) => void): Promise<HashResult[]> =>
   nativeCall('hash', { files }, onProgress)
 
+/** Huellas de CurseForge (murmur2) de varios archivos a la vez; null en los que no se pudo. */
+export const nativeCfFingerprints = (files: string[]): Promise<(number | null)[]> =>
+  nativeCall('cf-fingerprint', { files })
+
 export const nativeZipExtract = (
   zip: string, dest: string, opts: { stripPrefix?: string; keepExisting?: string[] } = {}, onProgress?: (p: NativeProgress) => void
 ): Promise<{ written: number; skipped: number; unsafe: number }> =>

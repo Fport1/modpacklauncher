@@ -18,6 +18,7 @@ import type { PublishedModpack } from '../shared/types'
 import type { UpdateManifest } from './updater'
 import {
   loadInstances,
+  getInstance,
   createInstance,
   updateInstance,
   deleteInstance,
@@ -187,6 +188,12 @@ function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) sendToWindow(w, channel, ...args)
 }
 
+/** La ventana recibe la instancia tal como está en disco (p. ej. tras poner la RAM del modpack). */
+async function announceInstance(instanceId: string): Promise<void> {
+  const inst = await getInstance(instanceId).catch(() => null)
+  if (inst) broadcast('instances:updated', inst)
+}
+
 function makeOpEmitter(name: string, type: string) {
   const id = uuidv4()
   broadcast('ops:update', { id, name, type, status: 'running', startedAt: Date.now() })
@@ -194,8 +201,9 @@ function makeOpEmitter(name: string, type: string) {
     id,
     progress: (message: string, current: number, total: number, detail?: OpDetail) =>
       broadcast('ops:update', { id, message, current, total, detail }),
-    done: (msg?: string) =>
-      broadcast('ops:update', { id, status: 'done', message: msg }),
+    /** warning: algo que el jugador debe leer; la tarjeta se queda más rato */
+    done: (msg?: string, warning?: string | null) =>
+      broadcast('ops:update', { id, status: 'done', message: msg, ...(warning ? { warning } : {}) }),
     error: (err: string) =>
       broadcast('ops:update', { id, status: 'error', error: err }),
   }
@@ -267,6 +275,12 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
   )
 
   ipcMain.handle('instances:update', async (_e, instance: Instance) => {
+    // La ventana puede tener una copia anterior a la última instalación del modpack:
+    // el registro de qué RAM y argumentos puso el modpack se conserva del disco
+    if (!instance.packJava) {
+      const onDisk = await getInstance(instance.id).catch(() => null)
+      if (onDisk?.packJava) instance = { ...instance, packJava: onDisk.packJava }
+    }
     const result = await updateInstance(await keepProtectedFields(instance))
     // Nombre o icono nuevos: el acceso directo del escritorio también (si tiene)
     void syncInstanceShortcuts(instance.id)
@@ -578,8 +592,9 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         await deleteInstance(instanceId).catch(() => {})
         throw new Error(problem)
       }
-      await runCancellable(() => installModpack(instanceId, manifest, (current, total, message, detail) => op.progress(message, current, total, detail), { account }))
-      op.done('¡Modpack instalado!')
+      const r = await runCancellable(() => installModpack(instanceId, manifest, (current, total, message, detail) => op.progress(message, current, total, detail), { account }))
+      op.done('¡Modpack instalado!', r?.javaWarning)
+      void announceInstance(instanceId)
     } catch (e) {
       if (e instanceof CancelError) { op.done(); return }
       op.error(describeError(e, 'Error'))
@@ -626,7 +641,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       const fresh = (await loadInstances()).find((i) => i.id === instanceId) ?? instance
       fresh.modpackVersion = manifest.version
       await updateInstance(fresh)
-      op.done('¡Actualización completada!')
+      broadcast('instances:updated', fresh)
+      op.done('¡Actualización completada!', result?.javaWarning)
       return { upToDate: false, manifest, ...result }
     } catch (e) {
       if (e instanceof CancelError) { op.done(); return { upToDate: false, manifest } }
@@ -708,20 +724,21 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     })
     const op = makeOpEmitter(`Importando ${instance.name}`, 'import-fpack')
     try {
-      await runCancellable(async () => {
+      const r = await runCancellable(async () => {
         if (urlFormat) {
-          await installModpack(instance.id, manifest, (current, total, message) => {
+          return installModpack(instance.id, manifest, (current, total, message) => {
             op.progress(message, current, total)
             e.sender.send('fpack:progress', { current, total, message })
           }, { account })
         } else {
-          await importFpack(fpackPath, instance.id, (current, total, message) => {
+          return importFpack(fpackPath, instance.id, (current, total, message) => {
             op.progress(message, current, total)
             e.sender.send('fpack:progress', { current, total, message })
           }, { account })
         }
       })
-      op.done()
+      op.done(undefined, r?.javaWarning)
+      void announceInstance(instance.id)
       // El .fpack que trae el instalador propio de un modpack: deja su acceso directo
       await afterFpackInstalled(fpackPath, instance.id)
     } catch (err) {

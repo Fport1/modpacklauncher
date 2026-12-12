@@ -13,6 +13,7 @@ import { safeJoin, trySafeJoin } from './paths'
 import { checkProtectedInstall, decryptPackZip, encryptPackZip, isProtected, protectInstance } from './protection'
 import { nativeAvailable, nativeZipCreate, nativeZipExtract } from './native'
 import { compareParsed, parseModpackVersion } from '../shared/modpackVersion'
+import { applyPackJava } from './packJava'
 
 // ── URL normalizer ──────────────────────────────────────────────────────────
 
@@ -169,7 +170,7 @@ export async function installModpack(
   manifest: ModpackManifest,
   onProgress?: ProgressCallback,
   opts: InstallOptions = {}
-): Promise<void> {
+): Promise<{ javaWarning: string | null }> {
   const gameDir = await getInstanceGameDir(instanceId)
   // Protegido: antes de descargar nada, que no esté caducado ni instalado ya
   const problem = await checkProtectedInstall(manifest, opts.account, instanceId)
@@ -232,6 +233,7 @@ export async function installModpack(
 
   await applyFirstRunDefaults(gameDir)
   await saveLocalManifest(instanceId, manifest)
+  const javaWarning = await applyPackJava(instanceId, manifest.java).catch((e) => { console.warn('[modpack] Java:', (e as Error).message); return null })
 
   if (manifest.thumbnail) {
     try {
@@ -255,6 +257,7 @@ export async function installModpack(
   }
 
   onProgress?.(2, 2, '¡Modpack instalado!')
+  return { javaWarning }
 }
 
 // ── Update (delta) ─────────────────────────────────────────────────────────
@@ -263,7 +266,7 @@ export async function updateModpack(
   instanceId: string,
   manifest: ModpackManifest,
   onProgress?: ProgressCallback
-): Promise<{ added: string[]; removed: string[]; updated: string[] }> {
+): Promise<{ added: string[]; removed: string[]; updated: string[]; javaWarning: string | null }> {
   const gameDir = await getInstanceGameDir(instanceId)
   const oldManifest = await loadLocalManifest(instanceId)
   const oldFiles = oldManifest ? getEffectiveFiles(oldManifest) : []
@@ -310,8 +313,9 @@ export async function updateModpack(
 
     await applyFirstRunDefaults(gameDir)
     await saveLocalManifest(instanceId, manifest)
+    const javaWarning = await applyPackJava(instanceId, manifest.java).catch(() => null)
     onProgress?.(2, 2, '¡Actualización completada!')
-    return { added: newFiles.map(f => f.path), removed, updated: [] }
+    return { added: newFiles.map(f => f.path), removed, updated: [], javaWarning }
   }
 
   const newFiles = getEffectiveFiles(manifest)
@@ -348,8 +352,9 @@ export async function updateModpack(
 
   await applyFirstRunDefaults(gameDir)
   await saveLocalManifest(instanceId, manifest)
+  const javaWarning = await applyPackJava(instanceId, manifest.java).catch(() => null)
   onProgress?.(newFiles.length, newFiles.length, '¡Actualización completada!')
-  return { added, removed, updated }
+  return { added, removed, updated, javaWarning }
 }
 
 // ── Version compare ────────────────────────────────────────────────────────
@@ -413,6 +418,8 @@ export interface ExportParams {
   serverList?: boolean
   /** Caducidad, cuenta obligatoria y permisos de quien lo instale */
   protection?: ModpackProtection
+  /** Mandar la RAM y los argumentos JVM de la instancia (por defecto sí) */
+  includeJava?: boolean
 }
 
 export interface GameOptionsExport {
@@ -821,6 +828,16 @@ export async function exportModpack(params: ExportParams, onProgress: ExportProg
     ...(params.protection ? { protection: params.protection } : {}),
     ...(sealedZip ? { filesZipCipher: sealedZip.cipher } : {})
   }
+  if (params.includeJava !== false) {
+    const inst = (await loadInstances()).find((i) => i.id === instanceId)
+    if (inst) {
+      manifest.java = {
+        ...(inst.maxMemory ? { maxMemory: inst.maxMemory } : {}),
+        ...(inst.minMemory ? { minMemory: inst.minMemory } : {}),
+        jvmArgs: (inst.jvmArgs ?? '').trim()
+      }
+    }
+  }
   try {
     const instanceDir = await resolveInstanceDir(instanceId)
     const instances = await loadInstances()
@@ -1028,7 +1045,7 @@ export async function importFpack(
   instanceId: string,
   onProgress?: ProgressCallback,
   opts: InstallOptions = {}
-): Promise<void> {
+): Promise<{ javaWarning: string | null }> {
   const zip = new AdmZip(fpackPath)
   const manifest = await readFpackManifest(fpackPath)
   const gameDir = await getInstanceGameDir(instanceId)
@@ -1069,7 +1086,7 @@ export async function importFpack(
   // Use installModpack only when fresh manifest has a filesZip (single download = fast)
   // Otherwise always use the parallel no-hash loop
   if (hasFreshManifest && activeManifest.filesZip) {
-    await installModpack(instanceId, activeManifest, onProgress, opts)
+    return installModpack(instanceId, activeManifest, onProgress, opts)
   } else if (activeManifest.protection) {
     // Un modpack protegido no se instala desde una copia sin su archivo cifrado
     throw new Error('Este modpack está protegido y hace falta conexión para instalarlo.')
@@ -1106,6 +1123,7 @@ export async function importFpack(
 
   await applyFirstRunDefaults(gameDir)
   await saveLocalManifest(instanceId, activeManifest)
+  return { javaWarning: await applyPackJava(instanceId, activeManifest.java).catch(() => null) }
 }
 
 async function walkDir(dir: string): Promise<string[]> {

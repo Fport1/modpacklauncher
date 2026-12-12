@@ -24,6 +24,7 @@ Medido con tus datos reales en este equipo (16 hilos). Todas las comparaciones d
 | 3 | Leer los datos de los mods | ✅ | 134 mods (Unlimited 3): **7,6 s → 0,18 s** |
 | 4 | NBT: jugadores, mundos, nombres de Paper | ✅ | 41 archivos idénticos a prismarine-nbt en 186 ms. Bedrock sigue con prismarine |
 | 5 | Escanear el almacenamiento | ✅ | 12.500 archivos (3,6 GB): 5,7 s → 0,47 s |
+| 7 | Huella de CurseForge (murmur2) para reconocer mods que Modrinth no conoce | ✅ 12-12-2026 | 142 mods (Unlimited 3): 4,6 s → 1,9 s, en varios hilos y sin bloquear el launcher. Las 142 huellas, iguales que en JS |
 | 6 | Leer el .jar del juego (modelos, texturas, textos) | ❌ No compensa | Ya se abre una vez y se queda en memoria. Pedir cada entrada a otro proceso sería más lento que leerla aquí |
 
 ### Servidores

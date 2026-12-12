@@ -36,6 +36,8 @@ export interface Instance {
   width?: number
   height?: number
   jvmArgs?: string
+  /** Lo último que puso el modpack en RAM y argumentos: si el valor actual coincide, se puede actualizar */
+  packJava?: PackJavaSettings
   displayId?: number
   group?: string
   groupColor?: string
@@ -88,6 +90,14 @@ export interface ModpackManifest {
   protection?: ModpackProtection
   /** files.zip va cifrado (modpacks protegidos): AES-256-GCM, todo en base64 */
   filesZipCipher?: { key: string; iv: string; tag: string }
+  /** RAM (MB) y argumentos JVM del creador, como valores de la instancia que no pisan los del jugador */
+  java?: PackJavaSettings
+}
+
+export interface PackJavaSettings {
+  maxMemory?: number
+  minMemory?: number
+  jvmArgs?: string
 }
 
 /**
@@ -331,6 +341,8 @@ export interface Operation {
   current?: number
   total?: number
   error?: string
+  /** Aviso al terminar (p. ej. que se bajó la RAM): la tarjeta se queda más tiempo */
+  warning?: string
   startedAt: number
   detail?: OpDetail
   /** Historial de pasos (se va llenando con cada mensaje distinto). */

@@ -166,6 +166,10 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
             {isDone && op.message && (
               <p className="text-[10px] text-green-400/70 truncate mt-0.5">{op.message}</p>
             )}
+            {/* Algo que hay que leer (p. ej. que se bajó la RAM): entero, no recortado */}
+            {isDone && op.warning && (
+              <p className="text-[10px] text-amber-300 mt-1 leading-snug break-words">{op.warning}</p>
+            )}
             {/* Sin `|| 'Error'` un error de mensaje vacío pinta el chip rojo
                 sin decir nada, y parece que la operación sigue en marcha. */}
             {isError && (

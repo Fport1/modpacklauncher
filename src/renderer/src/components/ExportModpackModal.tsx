@@ -23,6 +23,7 @@ interface SavedExportConfig {
   protection: ProtectionDraft
   selected: string[]
   channel?: VersionChannel
+  includeJava?: boolean
 }
 
 interface Props {
@@ -222,6 +223,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   const [worlds, setWorlds] = useState<Set<string>>(new Set())
   const [startOpts, setStartOpts] = useState<StartOptions>({ controls: 'default', groups: { ...NO_GROUPS }, activePacks: false, serverList: false })
   const [protection, setProtection] = useState<ProtectionDraft>(EMPTY_PROTECTION)
+  const [includeJava, setIncludeJava] = useState(true)
 
   // Versiones (alpha → beta → release, nunca hacia atrás) y lo recordado de la última vez
   const [channel, setChannel] = useState<VersionChannel>('release')
@@ -283,6 +285,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         setProtection(saved.protection)
         setSelected(new Set(saved.selected))
         setChannel(saved.channel ?? 'release')
+        setIncludeJava(saved.includeJava ?? true)
         setRemembered(true)
       } else {
         // Sin configuración guardada pero ya publicada antes (versiones anteriores del launcher)
@@ -434,7 +437,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         accessKey: accessKey.trim() || undefined,
         gameOptions: toGameOptions(startOpts),
         protection: toProtection(protection),
-        serverList: startOpts.serverList
+        serverList: startOpts.serverList,
+        includeJava
       })
       setResultUrl(url)
       setProgress(null)
@@ -443,7 +447,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       const config: SavedExportConfig = {
         name: name.trim(), description: description.trim(), repoName: repoName.trim(),
         accessKey: accessKey.trim() || undefined, mode, start,
-        chosen: [...chosen], worlds: [...worlds], startOpts, protection, selected: [...selected], channel,
+        chosen: [...chosen], worlds: [...worlds], startOpts, protection, selected: [...selected], channel, includeJava,
       }
       window.api.modpacks.exportConfigSave(instance.id, config).catch(() => {})
     } catch (e: unknown) {
@@ -618,6 +622,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                   <section className="space-y-2">
                     <p className="text-xs font-semibold text-text-primary">3. Controles y ajustes</p>
                     <ExportStartOptions plan={plan} value={startOpts} onChange={setStartOpts} />
+                    <JavaOption instance={instance} value={includeJava} onChange={setIncludeJava} />
                   </section>
                   <section className="space-y-2">
                     <p className="text-xs font-semibold text-text-primary">4. Protección <span className="font-normal text-text-muted">(opcional)</span></p>
@@ -780,6 +785,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                 <section className="space-y-2">
                   <p className="text-xs font-semibold text-text-primary">Controles y ajustes</p>
                   <ExportStartOptions plan={plan} value={startOpts} onChange={setStartOpts} />
+                    <JavaOption instance={instance} value={includeJava} onChange={setIncludeJava} />
                 </section>
               )}
               {mode === 'advanced' && (
@@ -826,5 +832,25 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       />
     )}
     </>
+  )
+}
+
+/** RAM y argumentos JVM de la instancia: llegan al jugador sin pisar lo que él cambie */
+function JavaOption({ instance, value, onChange }: { instance: Instance; value: boolean; onChange: (v: boolean) => void }): JSX.Element {
+  const gb = (mb: number): string => mb >= 1024 ? `${+(mb / 1024).toFixed(1)} GB` : `${mb} MB`
+  const args = (instance.jvmArgs ?? '').trim()
+  const summary = [
+    `RAM ${gb(instance.minMemory ?? 512)} – ${gb(instance.maxMemory ?? 4096)}`,
+    args ? `argumentos: ${args.replace(/\s+/g, ' ')}` : 'sin argumentos extra',
+  ].join(' · ')
+  return (
+    <label className="flex items-start gap-2 px-3 py-2 rounded-lg border border-border bg-bg-tertiary/40 cursor-pointer">
+      <input type="checkbox" className="mt-0.5" checked={value} onChange={(e) => onChange(e.target.checked)} />
+      <span className="min-w-0">
+        <span className="block text-xs text-text-primary">Incluir RAM y argumentos JVM</span>
+        <span className="block text-[11px] text-text-muted truncate" title={summary}>{summary}</span>
+        <span className="block text-[11px] text-text-muted">Si el jugador ya los cambió, se respetan los suyos. Si pide más de la mitad de la RAM de su equipo, se baja y se le avisa.</span>
+      </span>
+    </label>
   )
 }

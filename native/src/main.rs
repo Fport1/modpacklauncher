@@ -68,6 +68,7 @@ fn dispatch(ctx: &Ctx, cmd: &str, args: Value) -> Res {
     match cmd {
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "threads": rayon::current_num_threads() })),
         "hash" => hash::run(ctx, args),
+        "cf-fingerprint" => hash::cf_fingerprints(ctx, args),
         "zip-list" => zips::list(args),
         "zip-read" => zips::read(args),
         "zip-extract" => zips::extract(ctx, args),

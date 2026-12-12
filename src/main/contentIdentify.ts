@@ -2,6 +2,7 @@ import axios from 'axios'
 import fs from 'fs-extra'
 import { cfFingerprint, cfPost, CF_GAME_MINECRAFT, CF_LOADER } from './curseforge'
 import { fsBatchGet, fsRunQuery } from './firestoreRest'
+import { nativeAvailable, nativeCfFingerprints } from './native'
 
 // Identificar archivos que Modrinth no conoce: primero en las creaciones de
 // Fport1 (por sha1) y después en CurseForge (por su huella). Así un mod que
@@ -78,6 +79,32 @@ async function identifyFport1(files: FileToIdentify[], mcVersion: string, loader
 // huella → { modId, fileId }, por ruta+tamaño+fecha para no releer archivos
 const fpCache = new Map<string, number>()
 
+/** Huellas con el programa en Rust, guardadas en la misma caché. Vacío si no está o falla. */
+async function fingerprintsNative(paths: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  if (!nativeAvailable()) return out
+  const todo: { file: string; key: string }[] = []
+  for (const file of paths) {
+    const st = await fs.stat(file).catch(() => null)
+    if (!st) continue
+    const key = `${file}|${st.size}|${Math.round(st.mtimeMs)}`
+    const hit = fpCache.get(key)
+    if (hit !== undefined) out.set(file, hit)
+    else todo.push({ file, key })
+  }
+  if (!todo.length) return out
+  try {
+    const res = await nativeCfFingerprints(todo.map((t) => t.file))
+    todo.forEach((t, i) => {
+      const fp = res[i]
+      if (typeof fp === 'number') { fpCache.set(t.key, fp); out.set(t.file, fp) }
+    })
+  } catch (e) {
+    console.warn('[identify] Huellas con Rust fallidas, se hacen en JavaScript:', (e as Error).message)
+  }
+  return out
+}
+
 async function fingerprintOf(file: string): Promise<number | null> {
   try {
     const st = await fs.stat(file)
@@ -98,8 +125,11 @@ interface CfMod {
 
 async function identifyCurseForge(files: FileToIdentify[], mcVersion: string, loader: string): Promise<Record<string, ExtraMeta>> {
   const fps: { f: FileToIdentify; fp: number }[] = []
+  // Las que faltan, todas de una vez con Rust (en varios hilos); si no está, una a una en JS
+  const pending = files.filter((f) => f.fingerprint == null && f.path)
+  const fast = await fingerprintsNative(pending.map((f) => f.path!))
   for (const f of files) {
-    const fp = f.fingerprint ?? (f.path ? await fingerprintOf(f.path) : null)
+    const fp = f.fingerprint ?? (f.path ? (fast.get(f.path) ?? await fingerprintOf(f.path)) : null)
     if (fp !== null) fps.push({ f, fp })
   }
   if (!fps.length) return {}

@@ -135,7 +135,7 @@ export const useStore = create<AppState>((set) => ({
     const next = new Map(s.operations)
     next.set(update.id, merged)
     if (merged.status === 'done') {
-      setTimeout(() => useStore.getState().removeOperation(update.id), 3000)
+      setTimeout(() => useStore.getState().removeOperation(update.id), merged.warning ? 20_000 : 3000)
     } else if (merged.status === 'error' && existing?.status !== 'error') {
       // Los errores (un juego que crashea al arrancar…) también se van solos, con tiempo para
       // leerlos; el detalle queda en la consola de la instancia
