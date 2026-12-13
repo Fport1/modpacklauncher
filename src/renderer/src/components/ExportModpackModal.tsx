@@ -8,6 +8,7 @@ import { ExportContentPicker, ExportStartOptions, ExportStartPicker, presetFor, 
 import G from './ui/Glyph'
 import type { PublishedModpack } from '../../../shared/types'
 import { APP_VERSION } from '../../../shared/types'
+import { installButtonHtml, installLink } from '../lib/installLink'
 import { latestVersion, resolveNextVersion, suggestNext, formatModpackVersion, type VersionChannel } from '../../../shared/modpackVersion'
 
 /** Lo que se eligió al exportar esta instancia la última vez (se guarda en el proceso principal). */
@@ -536,6 +537,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                 />
               </div>
 
+              <InstallLinkBox url={resultUrl} name={name.trim() || instance.name} />
+
               <div className="bg-bg-card rounded-lg p-3 text-xs text-text-muted space-y-1.5">
                 <p className="text-text-secondary font-medium">¿Cómo instalar este modpack?</p>
                 <p>1. Comparte el enlace o el QR con tus jugadores.</p>
@@ -887,5 +890,29 @@ function UpdateRules({ forceUpdate, onForceUpdate, requireLauncher, onRequireLau
       {row(requireLauncher, onRequireLauncher, `Requiere el launcher ${APP_VERSION} o más nuevo`,
         'Con un launcher más viejo no se puede instalar, actualizar ni jugar: se le pide que actualice el launcher. Los launchers de antes de esta opción no lo comprueban.')}
     </>
+  )
+}
+
+/** Enlace y botón para que cualquiera ponga «Instalar» en su web, Discord o donde quiera */
+function InstallLinkBox({ url, name }: { url: string; name: string }): JSX.Element {
+  const [copied, setCopied] = useState<'' | 'link' | 'html'>('')
+  const copy = (what: 'link' | 'html'): void => {
+    window.api.clipboard.writeText(what === 'link' ? installLink(url) : installButtonHtml(url, name))
+      .then(() => { setCopied(what); setTimeout(() => setCopied(''), 1500) }).catch(() => {})
+  }
+  return (
+    <div className="bg-bg-card rounded-lg p-3 space-y-2">
+      <p className="text-xs text-text-secondary font-medium">Para tu web</p>
+      <p className="text-[11px] text-text-muted">Un enlace que abre el launcher con la ventana de instalar este modpack y, al terminar, deja su acceso directo en el escritorio. Quien no tenga el launcher tiene que instalarlo antes.</p>
+      <div className="flex gap-2">
+        <input readOnly value={installLink(url)} className="flex-1 min-w-0 bg-bg-primary border border-border rounded-lg px-3 py-2 text-[11px] text-text-primary font-mono focus:outline-none" />
+        <button onClick={() => copy('link')} className="px-3 py-2 bg-bg-hover hover:bg-border text-text-primary text-xs rounded-lg whitespace-nowrap">
+          {copied === 'link' ? '¡Copiado!' : 'Copiar enlace'}
+        </button>
+        <button onClick={() => copy('html')} className="px-3 py-2 bg-bg-hover hover:bg-border text-text-primary text-xs rounded-lg whitespace-nowrap">
+          {copied === 'html' ? '¡Copiado!' : 'Copiar botón HTML'}
+        </button>
+      </div>
+    </div>
   )
 }

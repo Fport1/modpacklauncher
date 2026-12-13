@@ -8,6 +8,7 @@ import ProtectionNotice from '../components/ProtectionNotice'
 import QRDisplay from '../components/QRDisplay'
 import jsQR from 'jsqr'
 import G from '../components/ui/Glyph'
+import { installLink } from '../lib/installLink'
 
 interface UpdateStatus {
   instanceId: string
@@ -180,7 +181,8 @@ function ModpackIcon({ instanceId }: { instanceId: string }) {
 export default function ModpacksPage() {
   const instances = useStore((s) => s.instances)
   const pendingFpackFile = useStore(s => s.pendingFpackFile)
-  const { addInstance, updateInstance: updateInstanceStore, setInstances, setPendingFpackFile, setOpenDetailInstanceId } = useStore.getState()
+  const pendingModpackUrl = useStore(s => s.pendingModpackUrl)
+  const { addInstance, updateInstance: updateInstanceStore, setInstances, setPendingFpackFile, setPendingModpackUrl, setOpenDetailInstanceId } = useStore.getState()
   const navigate = useNavigate()
 
   const modpackInstances = instances.filter((i) => i.modpackUrl)
@@ -192,8 +194,11 @@ export default function ModpacksPage() {
   const [keyVisible, setKeyVisible] = useState(false)
   const [fetchedManifest, setFetchedManifest] = useState<ModpackManifest | null>(null)
   const [installAccountId, setInstallAccountId] = useState<string | null>(null)
+  // Vino de un enlace modpacklauncher://install con shortcut=1: acceso directo al terminar
+  const [installShortcut, setInstallShortcut] = useState(false)
   const [published, setPublished] = useState<PublishedModpack[]>([])
   const [copiedId, setCopiedId] = useState('')
+  const [copiedLinkId, setCopiedLinkId] = useState('')
   const [revealedId, setRevealedId] = useState('')
   const [revealedKeyId, setRevealedKeyId] = useState('')
   const [revealedInstId, setRevealedInstId] = useState('')
@@ -227,6 +232,31 @@ export default function ModpacksPage() {
     }
   }, [pendingFpackFile])
 
+  // Enlace modpacklauncher://install desde una web: se abre «Con un enlace» con la URL puesta
+  // y se carga el modpack; no se instala nada hasta pulsar «Instalar»
+  useEffect(() => {
+    if (!pendingModpackUrl) return
+    const req = pendingModpackUrl
+    setPendingModpackUrl(null)
+    ;(async () => {
+      const list = await window.api.instances.list().catch(() => instances)
+      const same = (a: string, b: string): boolean => a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, '')
+      const existing = list.find((i) => i.modpackUrl && same(i.modpackUrl, req.url))
+      if (existing) {
+        // Ya instalado: no se duplica; solo su acceso directo (si se pidió) y se abre
+        if (req.shortcut) await window.api.instances.createShortcut(existing.id).catch(() => {})
+        setOpenDetailInstanceId(existing.id)
+        return
+      }
+      closeAddModal()
+      setAddTab(0)
+      setModal('addUrl')
+      setUrlInput(req.url)
+      setInstallShortcut(req.shortcut)
+      void fetchManifest(req.url)
+    })()
+  }, [pendingModpackUrl])
+
   useEffect(() => {
     if (modpackInstances.length === 0) return
     checkAllUpdates()
@@ -254,12 +284,14 @@ export default function ModpacksPage() {
     }
   }
 
-  async function fetchManifest() {
-    if (!urlInput.trim()) return
+  /** url: la del enlace (aún no está en urlInput); sin ella, la escrita en el campo */
+  async function fetchManifest(url?: string) {
+    const target = (url ?? urlInput).trim()
+    if (!target) return
     setError('')
     setLoading(true)
     try {
-      const manifest = await window.api.modpacks.fetch(urlInput.trim(), keyInput.trim() || undefined)
+      const manifest = await window.api.modpacks.fetch(target, (url ? '' : keyInput.trim()) || undefined)
       setFetchedManifest(manifest)
       setInstanceName(manifest.name)
       setShowKeyInput(false)
@@ -296,7 +328,7 @@ export default function ModpacksPage() {
         modpackKey: keyInput.trim() || undefined
       })
       closeAddModal()
-      window.api.modpacks.install(newInst.id, fetchedManifest, { accountId: installAccountId ?? undefined })
+      window.api.modpacks.install(newInst.id, fetchedManifest, { accountId: installAccountId ?? undefined, shortcut: installShortcut })
         .then(() => window.api.instances.list().then(setInstances))
         .catch(() => {})
     } catch (e: unknown) {
@@ -307,6 +339,7 @@ export default function ModpacksPage() {
 
   function closeAddModal() {
     setModal(null)
+    setInstallShortcut(false)
     setFetchedManifest(null)
     setUrlInput('')
     setInstanceName('')
@@ -590,6 +623,16 @@ export default function ModpacksPage() {
                                 : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-text-muted hover:text-text-primary"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                               }
                             </button>
+                            {/* Enlace de instalación para webs (modpacklauncher://install) */}
+                            <button onClick={() => {
+                              window.api.clipboard.writeText(installLink(mp.url))
+                                .then(() => { setCopiedLinkId(mp.id); setTimeout(() => setCopiedLinkId(''), 1500) }).catch(() => {})
+                            }} className="w-7 h-7 flex items-center justify-center transition-colors" title="Copiar enlace de instalación (para tu web: abre el launcher e instala el modpack con su acceso directo)">
+                              {copiedLinkId === mp.id
+                                ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-green-400"><polyline points="20 6 9 17 4 12"/></svg>
+                                : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-text-muted hover:text-text-primary"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+                              }
+                            </button>
                             {/* QR */}
                             <button onClick={() => setQrTarget({ url: mp.url, name: `${mp.name} v${mp.version}` })} className="w-7 h-7 flex items-center justify-center text-text-muted hover:text-text-primary transition-colors" title="Ver QR">
                               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -668,7 +711,7 @@ export default function ModpacksPage() {
                         autoFocus
                       />
                       <button
-                        onClick={fetchManifest}
+                        onClick={() => fetchManifest()}
                         disabled={loading || !urlInput.trim()}
                         className="px-3 py-2 bg-accent hover:bg-accent-hover disabled:bg-accent/40 text-white text-sm rounded-lg transition-colors"
                       >
@@ -700,7 +743,7 @@ export default function ModpacksPage() {
                           </button>
                         </div>
                         <button
-                          onClick={fetchManifest}
+                          onClick={() => fetchManifest()}
                           disabled={loading || !keyInput.trim()}
                           className="px-3 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-amber-500/40 text-white text-sm rounded-lg transition-colors whitespace-nowrap"
                         >

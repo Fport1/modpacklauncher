@@ -230,6 +230,16 @@ function handleDeepLink(url: string): void {
       if (id) requestInstanceLaunch(id)
       return
     }
+    // Instalar un modpack desde una web: modpacklauncher://install?url=<manifiesto>&shortcut=1
+    // Va por la cola de la interfaz (como los .fpack) para no perderse con el launcher cerrado.
+    // Solo abre la ventana de instalar: no se instala nada hasta que la persona lo confirme.
+    if (host === 'install') {
+      const target = parsed.searchParams.get('url') ?? ''
+      if (!/^https:\/\//i.test(target)) return
+      deliverToRenderer('modpack:install-url', { url: target, shortcut: parsed.searchParams.get('shortcut') === '1' })
+      if (app.isReady()) showMainWindow()
+      return
+    }
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) {
       pendingDeepLink = url
       if (app.isReady() && (!mainWindow || mainWindow.isDestroyed())) createWindow(true)

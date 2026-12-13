@@ -24,6 +24,8 @@ interface AppState {
   openDetailInstanceId: string | null
   sidebarCompact: boolean
   pendingFpackFile: string | null
+  /** Enlace modpacklauncher://install que espera a abrirse en Modpacks */
+  pendingModpackUrl: { url: string; shortcut: boolean } | null
   /** Chats de fport1social con mensajes sin leer (para el aviso del menú). */
   chatUnread: number
   /** Chat que hay que abrir al entrar en Amigos (p. ej. desde una notificación). */
@@ -60,6 +62,7 @@ interface AppState {
   setOpenDetailInstanceId: (id: string | null) => void
   setSidebarCompact: (compact: boolean) => void
   setPendingFpackFile: (path: string | null) => void
+  setPendingModpackUrl: (req: { url: string; shortcut: boolean } | null) => void
 
   friends: Friend[]
   setFriends: (friends: Friend[]) => void
@@ -82,6 +85,7 @@ export const useStore = create<AppState>((set) => ({
   openDetailInstanceId: null,
   sidebarCompact: localStorage.getItem('ml-sidebar-compact') === 'true',
   pendingFpackFile: null,
+  pendingModpackUrl: null,
   chatUnread: 0,
   activeChatCid: null,
   pendingChatCid: null,
@@ -169,6 +173,7 @@ export const useStore = create<AppState>((set) => ({
     }),
   setOpenDetailInstanceId: (id) => set({ openDetailInstanceId: id }),
   setPendingFpackFile: (path) => set({ pendingFpackFile: path }),
+  setPendingModpackUrl: (req) => set({ pendingModpackUrl: req }),
   setChatUnread: (n) => set({ chatUnread: n }),
   setActiveChatCid: (cid) => set({ activeChatCid: cid }),
   setPendingChatCid: (cid) => set({ pendingChatCid: cid }),

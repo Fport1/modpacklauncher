@@ -114,7 +114,7 @@ import { hasRunningInstances, getRunningSnapshot, isInstanceRunning, gameEvents 
 import { checkProtectedInstall, instancesBoundTo, guard, keepProtectedFields, sealedMods, removeProtection, withUnsealed, updateProtectionRules, checkLaunch, unsealForGame, resealAfterGame, resealLeftovers, startExpiryWatch } from './protection'
 import { aiContextStatus, prepareAiContext, prepareLauncherWorkspace, writeToolConfigs } from './aiContext'
 import { startAiBridge } from './aiBridge'
-import { syncInstanceShortcuts } from './shortcuts'
+import { createInstanceShortcut, syncInstanceShortcuts } from './shortcuts'
 import { afterFpackInstalled } from './bundledPack'
 import { setTelemetryEnabled, startTelemetry } from './telemetry'
 import { setAiLearningEnabled, startAiCommunity } from './aiCommunity'
@@ -597,7 +597,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
 
   ipcMain.handle('modpacks:fetch', (_e, url: string, key?: string) => fetchManifest(url, key))
 
-  ipcMain.handle('modpacks:install', async (_e, instanceId: string, manifest: ModpackManifest, opts?: { accountId?: string }) => {
+  ipcMain.handle('modpacks:install', async (_e, instanceId: string, manifest: ModpackManifest, opts?: { accountId?: string; shortcut?: boolean }) => {
     const op = makeOpEmitter(`Instalando ${manifest.name}`, 'install-modpack')
     try {
       let account: { uuid: string; name: string } | undefined
@@ -616,6 +616,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       const r = await runCancellable(() => installModpack(instanceId, manifest, (current, total, message, detail) => op.progress(message, current, total, detail), { account }))
       op.done('¡Modpack instalado!', r?.javaWarning)
       void announceInstance(instanceId)
+      // Instalado desde un enlace con shortcut=1: su acceso directo en el escritorio
+      if (opts?.shortcut) await createInstanceShortcut(instanceId).catch((err) => console.warn('[modpack] Acceso directo:', (err as Error).message))
     } catch (e) {
       if (e instanceof CancelError) { op.done(); return }
       op.error(describeError(e, 'Error'))

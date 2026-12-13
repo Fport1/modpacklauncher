@@ -202,7 +202,8 @@ const api = {
   modpacks: {
     fetch: (url: string, key?: string) => ipcRenderer.invoke('modpacks:fetch', url, key) as Promise<ModpackManifest>,
     /** opts.accountId: la cuenta a la que se ata un modpack con «cuenta obligatoria» */
-    install: (instanceId: string, manifest: ModpackManifest, opts?: { accountId?: string }) =>
+    /** opts.shortcut: al terminar deja el acceso directo de la instancia en el escritorio */
+    install: (instanceId: string, manifest: ModpackManifest, opts?: { accountId?: string; shortcut?: boolean }) =>
       ipcRenderer.invoke('modpacks:install', instanceId, manifest, opts),
     /** Si un modpack protegido se puede instalar (caducado, ya instalado, otra cuenta): el motivo o null */
     checkInstall: (manifest: ModpackManifest, accountId?: string) =>
@@ -487,6 +488,12 @@ const api = {
       const handler = (_e: Electron.IpcRendererEvent, info: ShortcutErrorInfo) => cb(info)
       ipcRenderer.on('instance-shortcut:error', handler)
       return () => { ipcRenderer.removeListener('instance-shortcut:error', handler) }
+    },
+    /** Enlace modpacklauncher://install?url=…: abrir la ventana de instalar ese modpack */
+    onInstallUrl: (cb: (req: { url: string; shortcut: boolean }) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, req: { url: string; shortcut: boolean }) => cb(req)
+      ipcRenderer.on('modpack:install-url', handler)
+      return () => { ipcRenderer.removeListener('modpack:install-url', handler) }
     },
   },
 

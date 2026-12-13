@@ -24,6 +24,7 @@ export default function LaunchRequests() {
   const navigate = useNavigate()
   const t = useT()
   const setPendingFpackFile = useStore(s => s.setPendingFpackFile)
+  const setPendingModpackUrl = useStore(s => s.setPendingModpackUrl)
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const [busy, setBusy] = useState<'update' | 'play' | null>(null)
   const [error, setError] = useState('')
@@ -33,6 +34,10 @@ export default function LaunchRequests() {
       setPendingFpackFile(path)
       navigate('/modpacks')
     }
+    const openInstallUrl = (req: { url: string; shortcut: boolean }): void => {
+      setPendingModpackUrl(req)
+      navigate('/modpacks')
+    }
     const showUpdate = (info: ShortcutUpdateInfo): void => { setError(''); setPrompt({ kind: 'update', info }) }
     const showError = (info: ShortcutErrorInfo): void => { setError(''); setPrompt({ kind: 'error', info }) }
 
@@ -40,6 +45,7 @@ export default function LaunchRequests() {
       window.api.fpack.onOpen(openFpack),
       window.api.launchRequests.onShortcutUpdate(showUpdate),
       window.api.launchRequests.onShortcutError(showError),
+      window.api.launchRequests.onInstallUrl(openInstallUrl),
     ]
     // Lo que llegó antes de estar escuchando
     window.api.launchRequests.ready().then(items => {
@@ -47,6 +53,7 @@ export default function LaunchRequests() {
         if (channel === 'fpack:open') openFpack(args[0] as string)
         else if (channel === 'instance-shortcut:update') showUpdate(args[0] as ShortcutUpdateInfo)
         else if (channel === 'instance-shortcut:error') showError(args[0] as ShortcutErrorInfo)
+        else if (channel === 'modpack:install-url') openInstallUrl(args[0] as { url: string; shortcut: boolean })
       }
     }).catch(() => {})
     return () => { for (const u of unsubs) u() }
