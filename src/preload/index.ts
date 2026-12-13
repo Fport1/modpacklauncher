@@ -229,6 +229,8 @@ const api = {
       gameOptions?: { controls: 'default' | 'mine'; settings: 'default' | 'mine'; groups?: Partial<Record<'video' | 'sound' | 'language' | 'input' | 'other', boolean>>; activePacks: boolean }; serverList?: boolean
       protection?: import('../shared/types').ModpackProtection
       includeJava?: boolean
+      forceUpdate?: boolean
+      requireLauncher?: boolean
     }) => ipcRenderer.invoke('modpacks:export', params) as Promise<string>,
     // Qué se puede exportar, explicado (modo fácil)
     exportHistory: (instanceId: string, repoName: string) => ipcRenderer.invoke('modpacks:export-history', instanceId, repoName) as Promise<string[]>,

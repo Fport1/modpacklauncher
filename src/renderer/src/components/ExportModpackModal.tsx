@@ -7,6 +7,7 @@ import ExportProtection, { EMPTY_PROTECTION, protectionProblem, toProtection, ty
 import { ExportContentPicker, ExportStartOptions, ExportStartPicker, presetFor, toGameOptions, NO_GROUPS, type ExportPlanData, type ExportStart, type StartOptions } from './export/ExportEasy'
 import G from './ui/Glyph'
 import type { PublishedModpack } from '../../../shared/types'
+import { APP_VERSION } from '../../../shared/types'
 import { latestVersion, resolveNextVersion, suggestNext, formatModpackVersion, type VersionChannel } from '../../../shared/modpackVersion'
 
 /** Lo que se eligió al exportar esta instancia la última vez (se guarda en el proceso principal). */
@@ -24,6 +25,8 @@ interface SavedExportConfig {
   selected: string[]
   channel?: VersionChannel
   includeJava?: boolean
+  forceUpdate?: boolean
+  requireLauncher?: boolean
 }
 
 interface Props {
@@ -224,6 +227,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   const [startOpts, setStartOpts] = useState<StartOptions>({ controls: 'default', groups: { ...NO_GROUPS }, activePacks: false, serverList: false })
   const [protection, setProtection] = useState<ProtectionDraft>(EMPTY_PROTECTION)
   const [includeJava, setIncludeJava] = useState(true)
+  const [forceUpdate, setForceUpdate] = useState(false)
+  const [requireLauncher, setRequireLauncher] = useState(false)
 
   // Versiones (alpha → beta → release, nunca hacia atrás) y lo recordado de la última vez
   const [channel, setChannel] = useState<VersionChannel>('release')
@@ -286,6 +291,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         setSelected(new Set(saved.selected))
         setChannel(saved.channel ?? 'release')
         setIncludeJava(saved.includeJava ?? true)
+        setForceUpdate(saved.forceUpdate ?? false)
+        setRequireLauncher(saved.requireLauncher ?? false)
         setRemembered(true)
       } else {
         // Sin configuración guardada pero ya publicada antes (versiones anteriores del launcher)
@@ -438,7 +445,9 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         gameOptions: toGameOptions(startOpts),
         protection: toProtection(protection),
         serverList: startOpts.serverList,
-        includeJava
+        includeJava,
+        forceUpdate,
+        requireLauncher
       })
       setResultUrl(url)
       setProgress(null)
@@ -447,7 +456,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       const config: SavedExportConfig = {
         name: name.trim(), description: description.trim(), repoName: repoName.trim(),
         accessKey: accessKey.trim() || undefined, mode, start,
-        chosen: [...chosen], worlds: [...worlds], startOpts, protection, selected: [...selected], channel, includeJava,
+        chosen: [...chosen], worlds: [...worlds], startOpts, protection, selected: [...selected], channel, includeJava, forceUpdate, requireLauncher,
       }
       window.api.modpacks.exportConfigSave(instance.id, config).catch(() => {})
     } catch (e: unknown) {
@@ -623,6 +632,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                     <p className="text-xs font-semibold text-text-primary">3. Controles y ajustes</p>
                     <ExportStartOptions plan={plan} value={startOpts} onChange={setStartOpts} />
                     <JavaOption instance={instance} value={includeJava} onChange={setIncludeJava} />
+                    <UpdateRules forceUpdate={forceUpdate} onForceUpdate={setForceUpdate} requireLauncher={requireLauncher} onRequireLauncher={setRequireLauncher} />
                   </section>
                   <section className="space-y-2">
                     <p className="text-xs font-semibold text-text-primary">4. Protección <span className="font-normal text-text-muted">(opcional)</span></p>
@@ -786,6 +796,7 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                   <p className="text-xs font-semibold text-text-primary">Controles y ajustes</p>
                   <ExportStartOptions plan={plan} value={startOpts} onChange={setStartOpts} />
                     <JavaOption instance={instance} value={includeJava} onChange={setIncludeJava} />
+                    <UpdateRules forceUpdate={forceUpdate} onForceUpdate={setForceUpdate} requireLauncher={requireLauncher} onRequireLauncher={setRequireLauncher} />
                 </section>
               )}
               {mode === 'advanced' && (
@@ -852,5 +863,29 @@ function JavaOption({ instance, value, onChange }: { instance: Instance; value: 
         <span className="block text-[11px] text-text-muted">Si el jugador ya los cambió, se respetan los suyos. Si pide más de la mitad de la RAM de su equipo, se baja y se le avisa.</span>
       </span>
     </label>
+  )
+}
+
+/** Cómo se actualizan quienes lo tengan: actualización obligatoria y launcher mínimo */
+function UpdateRules({ forceUpdate, onForceUpdate, requireLauncher, onRequireLauncher }: {
+  forceUpdate: boolean; onForceUpdate: (v: boolean) => void
+  requireLauncher: boolean; onRequireLauncher: (v: boolean) => void
+}): JSX.Element {
+  const row = (checked: boolean, set: (v: boolean) => void, title: string, desc: string): JSX.Element => (
+    <label className="flex items-start gap-2 px-3 py-2 rounded-lg border border-border bg-bg-tertiary/40 cursor-pointer">
+      <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => set(e.target.checked)} />
+      <span className="min-w-0">
+        <span className="block text-xs text-text-primary">{title}</span>
+        <span className="block text-[11px] text-text-muted">{desc}</span>
+      </span>
+    </label>
+  )
+  return (
+    <>
+      {row(forceUpdate, onForceUpdate, 'Actualización obligatoria',
+        'Quien tenga una versión anterior no puede jugar con ella: al pulsar Jugar se actualiza primero. Sin conexión se deja jugar.')}
+      {row(requireLauncher, onRequireLauncher, `Requiere el launcher ${APP_VERSION} o más nuevo`,
+        'Con un launcher más viejo no se puede instalar, actualizar ni jugar: se le pide que actualice el launcher. Los launchers de antes de esta opción no lo comprueban.')}
+    </>
   )
 }

@@ -11,6 +11,7 @@ import JsonStore from './store'
 import { loginMicrosoft, loginOffline, isTokenExpired, refreshMicrosoftToken } from './auth'
 import { checkJavaStatus, ensureJava } from './java'
 import { checkForUpdates, openDownloadPage, downloadAndInstall } from './updater'
+import { launcherTooOld, loadLocalManifest } from './modpacks'
 import { exportHistory, getExportConfig, saveExportConfig, exportModpack, exportPlan, getPublishedModpacks, savePublishedModpack, deletePublishedModpack, readFpackManifest, readFpackUrlFormat, fetchManifest, importFpack, installModpack, saveFpackLocally, updateModpack, compareVersions, installMrpackFiles } from './modpacks'
 import type { ExportParams } from './modpacks'
 import { formatModpackVersion, parseModpackVersion, resolveNextVersion } from '../shared/modpackVersion'
@@ -449,8 +450,28 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
 
   async function launchById(instanceId: string): Promise<void> {
     const instances = await loadInstances()
-    const instance = instances.find((i) => i.id === instanceId)
+    let instance = instances.find((i) => i.id === instanceId)
     if (!instance) throw new Error('Instance not found')
+
+    // Lo que pide el modpack: launcher mínimo y, si es obligatoria, la última versión antes de jugar
+    if (instance.modpackUrl) {
+      const remote = await Promise.race([
+        fetchManifest(instance.modpackUrl, instance.modpackKey),
+        new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
+      ]).catch(() => null)
+      const known = remote ?? await loadLocalManifest(instanceId).catch(() => null)
+      const tooOld = known ? launcherTooOld(known) : null
+      if (tooOld) throw new Error(tooOld)
+      if (remote?.forceUpdate && (!instance.modpackVersion || compareVersions(remote.version, instance.modpackVersion) > 0)) {
+        console.log(`[Jugar] ${instance.name}: actualización obligatoria a ${remote.version} antes de abrir`)
+        await runModpackUpdate(instanceId, instance.modpackUrl, remote)
+        instance = (await loadInstances()).find((i) => i.id === instanceId) ?? instance
+        // Cancelada a medias: con la versión vieja no se juega
+        if (!instance.modpackVersion || compareVersions(remote.version, instance.modpackVersion) > 0) {
+          throw new Error(`«${instance.name}» tiene que actualizarse a la ${remote.version} antes de jugar.`)
+        }
+      }
+    }
 
     const { accounts, activeId } = accountsStore.getAll()
     let account = accounts.find((a) => a.id === activeId) ?? accounts[0]
@@ -583,7 +604,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       let problem: string | null
       try {
         account = protectedAccount(manifest, opts?.accountId)
-        problem = await checkProtectedInstall(manifest, account, instanceId)
+        problem = launcherTooOld(manifest) ?? await checkProtectedInstall(manifest, account, instanceId)
       } catch (err) {
         problem = (err as Error).message
       }
@@ -617,12 +638,16 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     return acc ? instancesBoundTo(acc.uuid) : []
   })
 
-  ipcMain.handle('modpacks:update', async (_e, instanceId: string, manifestUrl: string) => {
+  ipcMain.handle('modpacks:update', (_e, instanceId: string, manifestUrl: string) => runModpackUpdate(instanceId, manifestUrl))
+
+  async function runModpackUpdate(instanceId: string, manifestUrl: string, fetched?: ModpackManifest) {
     const instances = await loadInstances()
     const instance = instances.find((i) => i.id === instanceId)
     if (!instance) throw new Error('Instance not found')
 
-    const manifest = await fetchManifest(manifestUrl, instance.modpackKey)
+    const manifest = fetched ?? await fetchManifest(manifestUrl, instance.modpackKey)
+    const tooOld = launcherTooOld(manifest)
+    if (tooOld) throw new Error(tooOld)
 
     if (
       instance.modpackVersion &&
@@ -649,7 +674,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       op.error(describeError(e, 'Error'))
       throw e
     }
-  })
+  }
 
   ipcMain.handle('modpacks:export-plan', (_e, instanceId: string) => exportPlan(instanceId))
   // Versiones ya publicadas y lo elegido la última vez (para no configurar de cero cada vez)
@@ -710,6 +735,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     const manifest = urlFormat
       ? await fetchManifest(urlFormat.manifestUrl, urlFormat.accessKey)
       : await readFpackManifest(fpackPath)
+    const tooOld = launcherTooOld(manifest)
+    if (tooOld) throw new Error(tooOld)
     const account = protectedAccount(manifest, accountId)
     const problem = await checkProtectedInstall(manifest, account)
     if (problem) throw new Error(problem)

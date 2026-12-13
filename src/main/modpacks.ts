@@ -5,6 +5,7 @@ import crypto from 'crypto'
 import os from 'os'
 import AdmZip from 'adm-zip'
 import type { ModpackManifest, ModpackProtection, PackFile, Modloader, PublishedModpack } from '../shared/types'
+import { APP_VERSION } from '../shared/types'
 import { getInstanceGameDir, resolveInstanceDir, updateInstance, loadInstances } from './instances'
 import { downloadFile, fileMatchesHash, fileExists } from './downloader'
 import type { ProgressCallback } from './downloader'
@@ -269,6 +270,13 @@ export async function installModpack(
   return { javaWarning }
 }
 
+/** Si este launcher es más viejo de lo que pide el modpack: el motivo; si no, null. */
+export function launcherTooOld(manifest: Pick<ModpackManifest, 'minLauncher' | 'name'>): string | null {
+  const min = manifest.minLauncher
+  if (!min || compareVersions(APP_VERSION, min) >= 0) return null
+  return `«${manifest.name}» necesita el launcher ${min} o más nuevo y tienes el ${APP_VERSION}. Actualiza el launcher (Ajustes › Buscar actualizaciones) y vuelve a intentarlo.`
+}
+
 // Archivos dañados en la bóveda de un modpack protegido: se vuelven a sacar del modpack
 // publicado (la última versión, que queda como la instalada)
 setVaultRestorer(async (instanceId) => {
@@ -441,6 +449,10 @@ export interface ExportParams {
   protection?: ModpackProtection
   /** Mandar la RAM y los argumentos JVM de la instancia (por defecto sí) */
   includeJava?: boolean
+  /** Quien tenga una versión vieja la actualiza antes de poder jugar */
+  forceUpdate?: boolean
+  /** Exige como mínimo esta versión del launcher (la de quien publica) */
+  requireLauncher?: boolean
 }
 
 export interface GameOptionsExport {
@@ -849,6 +861,8 @@ export async function exportModpack(params: ExportParams, onProgress: ExportProg
     ...(params.protection ? { protection: params.protection } : {}),
     ...(sealedZip ? { filesZipCipher: sealedZip.cipher } : {})
   }
+  if (params.forceUpdate) manifest.forceUpdate = true
+  if (params.requireLauncher) manifest.minLauncher = APP_VERSION
   if (params.includeJava !== false) {
     const inst = (await loadInstances()).find((i) => i.id === instanceId)
     if (inst) {

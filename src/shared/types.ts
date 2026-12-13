@@ -92,6 +92,10 @@ export interface ModpackManifest {
   filesZipCipher?: { key: string; iv: string; tag: string }
   /** RAM (MB) y argumentos JVM del creador, como valores de la instancia que no pisan los del jugador */
   java?: PackJavaSettings
+  /** Actualización obligatoria: al pulsar Jugar se actualiza antes de abrir el juego */
+  forceUpdate?: boolean
+  /** Versión mínima del launcher para instalarlo, actualizarlo o jugarlo */
+  minLauncher?: string
 }
 
 export interface PackJavaSettings {
