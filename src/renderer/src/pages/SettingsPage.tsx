@@ -683,6 +683,23 @@ ${account.type === 'microsoft'
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${localSettings.launchAtStartup ? 'translate-x-5' : 'translate-x-0'}`} />
             </button>
           </label>
+          {isMac && (
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <span className="text-sm font-semibold text-text-primary">Abrir modpacks con doble clic (Mac)</span>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Si al abrir un .fpack del Escritorio, Descargas o Documentos pulsaste «No permitir», el launcher no puede leerlo.
+                  Para volver a darle permiso: en <b>Privacidad y seguridad › Archivos y carpetas</b>, busca <b>ModpackLauncher</b> y activa Escritorio, Descargas y Documentos.
+                </p>
+              </div>
+              <button
+                onClick={() => window.api.shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders').catch(() => {})}
+                className="px-3 py-1.5 rounded-lg bg-bg-hover hover:bg-border text-text-primary text-xs font-medium whitespace-nowrap flex-shrink-0"
+              >
+                Abrir ajustes del Mac
+              </button>
+            </div>
+          )}
           <label className="flex items-center justify-between cursor-pointer">
             <div>
               <span className="text-sm font-semibold text-text-primary">Mostrar consola del launcher</span>

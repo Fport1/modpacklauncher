@@ -2,6 +2,7 @@ import { ipcMain, BrowserWindow, app, dialog, shell } from 'electron'
 import os from 'os'
 import path from 'path'
 import fs from 'fs'
+import fse from 'fs-extra'
 import FormData from 'form-data'
 import axios from 'axios'
 import { v4 as uuidv4 } from 'uuid'
@@ -187,6 +188,54 @@ function describeError(err: unknown, fallback: string): string {
 /** A todas las ventanas: el progreso de una subida se ve también en la de Servidores si está aparte. */
 function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) sendToWindow(w, channel, ...args)
+}
+
+/**
+ * Un .fpack que se pueda leer. En macOS, un archivo del Escritorio, Descargas o Documentos
+ * abierto con doble clic puede llegar sin permiso de lectura (protección de carpetas del
+ * sistema): antes salía «Error invoking remote method» sin más. Elegirlo en la ventana de
+ * Abrir sí da permiso, así que se le pide a la persona que lo confirme ahí, y se copia
+ * para que la instalación lo pueda volver a leer.
+ */
+const grantedFpacks = new Map<string, string>()
+async function readableFpack(original: string): Promise<string> {
+  const known = grantedFpacks.get(original)
+  if (known && await fse.pathExists(known)) return known
+  try {
+    const fd = await fse.open(original, 'r')
+    await fse.close(fd)
+    return original
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') throw new Error(`No se encuentra el archivo ${path.basename(original)}. Puede que se haya movido o borrado.`)
+    if (process.platform !== 'darwin' || (code !== 'EPERM' && code !== 'EACCES')) {
+      throw new Error(`No se pudo leer ${path.basename(original)}: ${(err as Error).message}`)
+    }
+    const win = currentMainWindow && !currentMainWindow.isDestroyed() ? currentMainWindow : undefined
+    const opts = {
+      title: 'Confirma el modpack',
+      message: `macOS no ha dejado al launcher abrir «${path.basename(original)}».`,
+      detail: 'Pasa si alguna vez se pulsó «No permitir» al pedir acceso a esta carpeta. Puedes elegir el archivo ahora para instalarlo, o abrir los ajustes del Mac para volver a dar permiso (Privacidad y seguridad › Archivos y carpetas › ModpackLauncher).',
+      buttons: ['Elegir el archivo', 'Abrir ajustes del Mac', 'Cancelar'],
+      defaultId: 0,
+      cancelId: 2,
+    }
+    const { response } = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
+    if (response === 1) {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders').catch(() => {})
+      throw new Error('Activa el acceso de ModpackLauncher a esa carpeta y vuelve a abrir el archivo.')
+    }
+    if (response !== 0) throw new Error('Instalación cancelada: el archivo no se pudo leer.')
+    const pickOpts = { defaultPath: original, properties: ['openFile' as const], filters: [{ name: 'Modpack', extensions: ['fpack'] }] }
+    const pick = win ? await dialog.showOpenDialog(win, pickOpts) : await dialog.showOpenDialog(pickOpts)
+    const chosen = pick.filePaths[0]
+    if (pick.canceled || !chosen) throw new Error('Instalación cancelada: el archivo no se pudo leer.')
+    const copy = path.join(app.getPath('temp'), 'fport1-fpack', `${Date.now()}-${path.basename(chosen)}`)
+    await fse.ensureDir(path.dirname(copy))
+    await fse.copy(chosen, copy)
+    grantedFpacks.set(original, copy)
+    return copy
+  }
 }
 
 /** La ventana recibe la instancia tal como está en disco (p. ej. tras poner la RAM del modpack). */
@@ -726,13 +775,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
 
   // ── .fpack ────────────────────────────────────────────────────────────────────
 
-  ipcMain.handle('fpack:read-manifest', async (_e, fpackPath: string) => {
+  ipcMain.handle('fpack:read-manifest', async (_e, original: string) => {
+    const fpackPath = await readableFpack(original)
     const urlFormat = await readFpackUrlFormat(fpackPath)
     if (urlFormat) return fetchManifest(urlFormat.manifestUrl, urlFormat.accessKey)
     return readFpackManifest(fpackPath)
   })
 
-  ipcMain.handle('fpack:import', async (e, fpackPath: string, instanceName: string, accountId?: string) => {
+  ipcMain.handle('fpack:import', async (e, original: string, instanceName: string, accountId?: string) => {
+    const fpackPath = await readableFpack(original)
     const urlFormat = await readFpackUrlFormat(fpackPath)
     const manifest = urlFormat
       ? await fetchManifest(urlFormat.manifestUrl, urlFormat.accessKey)
@@ -769,7 +820,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       op.done(undefined, r?.javaWarning)
       void announceInstance(instance.id)
       // El .fpack que trae el instalador propio de un modpack: deja su acceso directo
-      await afterFpackInstalled(fpackPath, instance.id)
+      await afterFpackInstalled(original, instance.id)
     } catch (err) {
       if ((err as Error).name === 'CancelError') {
         op.done('Importación cancelada')

@@ -128,6 +128,109 @@ async function openFtp(site: FtpSite, password: string): Promise<Session> {
 
 // ── SFTP ────────────────────────────────────────────────────────────────────
 
+/** Trozos de 32 KB: cabe en un paquete SFTP de cualquier servidor (Pterodactyl acepta ~34 KB). */
+const SFTP_CHUNK = 32 * 1024
+/** Trozos enviados sin esperar respuesta. fastPut usa 64 y Pterodactyl a veces lo cortaba. */
+const SFTP_IN_FLIGHT = 16
+
+interface SftpRaw {
+  open(path: string, flags: string, cb: (err: Error | undefined, handle: Buffer) => void): void
+  write(handle: Buffer, buf: Buffer, off: number, len: number, pos: number, cb: (err?: Error) => void): void
+  read(handle: Buffer, buf: Buffer, off: number, len: number, pos: number, cb: (err: Error | undefined, bytesRead: number) => void): void
+  fstat(handle: Buffer, cb: (err: Error | undefined, attrs: { size: number }) => void): void
+  close(handle: Buffer, cb: (err?: Error) => void): void
+}
+
+/**
+ * Bajar un archivo con varios trozos pedidos a la vez: lo mismo que la subida, en sentido
+ * contrario. Con get() se pedía un trozo, se esperaba y luego el siguiente.
+ */
+export async function sftpPipelinedGet(client: SftpClient, remote: string, local: string, onProgress: (done: number, total: number) => void): Promise<void> {
+  const sftp = (client as unknown as { sftp?: SftpRaw }).sftp
+  if (!sftp) throw new Error('sin conexión SFTP')
+  const handle = await new Promise<Buffer>((res, rej) => sftp.open(remote, 'r', (e, h) => (e ? rej(e) : res(h))))
+  const fd = await fs.open(local, 'w')
+  const inFlight = new Set<Promise<void>>()
+  let failed: Error | null = null
+  let done = 0
+  // El tamaño real en este momento (el de la lista puede ser de hace un rato)
+  let total = 0
+  try {
+    total = await new Promise<number>((res, rej) => sftp.fstat(handle, (e, a) => (e ? rej(e) : res(a.size))))
+    let end = total
+    // Un trozo: si el servidor devuelve menos de lo pedido, se pide lo que falta
+    const fetchRange = (pos: number, len: number): Promise<void> => new Promise<void>((res) => {
+      const buf = Buffer.allocUnsafe(len)
+      sftp.read(handle, buf, 0, len, pos, (err, n) => {
+        if (err) { failed = failed ?? err; res(); return }
+        if (n === 0) { end = Math.min(end, pos); res(); return } // se acabó antes (el archivo encogió)
+        fs.write(fd, buf, 0, n, pos).then(() => {
+          done += n
+          onProgress(done, total)
+          if (n < len) return fetchRange(pos + n, len - n)
+        }).then(() => res(), (e) => { failed = failed ?? (e as Error); res() })
+      })
+    })
+    for (let pos = 0; pos < total; pos += SFTP_CHUNK) {
+      if (failed) throw failed
+      const p: Promise<void> = fetchRange(pos, Math.min(SFTP_CHUNK, total - pos)).then(() => { inFlight.delete(p) })
+      inFlight.add(p)
+      if (inFlight.size >= SFTP_IN_FLIGHT) await Promise.race(inFlight)
+    }
+    await Promise.all(inFlight)
+    if (failed) throw failed
+    if (end < total) await fs.ftruncate(fd, end)
+    if (total === 0) onProgress(0, 0)
+  } finally {
+    await Promise.all(inFlight).catch(() => {})
+    await fs.close(fd).catch(() => {})
+    await new Promise<void>((res) => sftp.close(handle, () => res()))
+  }
+}
+
+/**
+ * Subir un archivo con varios trozos en camino a la vez.
+ *
+ * put() con un stream manda 32 KB y espera la confirmación antes del siguiente: la velocidad
+ * queda en 32 KB por cada ida y vuelta al servidor (con 150 ms de ping, unos 200 KB/s), y por
+ * eso subir desde el panel web del hosting iba mucho más rápido. Con 16 en camino se
+ * aprovecha la conexión igual que el navegador.
+ */
+export async function sftpPipelinedPut(client: SftpClient, local: string, remote: string, onProgress: (done: number, total: number) => void): Promise<void> {
+  const sftp = (client as unknown as { sftp?: SftpRaw }).sftp
+  if (!sftp) throw new Error('sin conexión SFTP')
+  const total = (await fs.stat(local)).size
+  const handle = await new Promise<Buffer>((res, rej) => sftp.open(remote, 'w', (e, h) => (e ? rej(e) : res(h))))
+  const fd = await fs.open(local, 'r')
+  const inFlight = new Set<Promise<void>>()
+  let failed: Error | null = null
+  let done = 0
+  try {
+    for (let pos = 0; pos < total; pos += SFTP_CHUNK) {
+      if (failed) throw failed
+      const len = Math.min(SFTP_CHUNK, total - pos)
+      const buf = Buffer.allocUnsafe(len)
+      await fs.read(fd, buf, 0, len, pos)
+      const p: Promise<void> = new Promise<void>((res) => {
+        sftp.write(handle, buf, 0, len, pos, (err) => {
+          if (err) failed = failed ?? err
+          else { done += len; onProgress(done, total) }
+          res()
+        })
+      }).then(() => { inFlight.delete(p) })
+      inFlight.add(p)
+      if (inFlight.size >= SFTP_IN_FLIGHT) await Promise.race(inFlight)
+    }
+    await Promise.all(inFlight)
+    if (failed) throw failed
+    if (total === 0) onProgress(0, 0)
+  } finally {
+    await Promise.all(inFlight).catch(() => {})
+    await fs.close(fd).catch(() => {})
+    await new Promise<void>((res) => sftp.close(handle, () => res()))
+  }
+}
+
 async function openSftp(site: FtpSite, password: string): Promise<Session> {
   const client = new SftpClient()
   await client.connect({
@@ -166,10 +269,15 @@ async function openSftp(site: FtpSite, password: string): Promise<Session> {
       }))
     },
     pwd: () => client.cwd(),
-    // Por streams y no con fastGet/fastPut: esos abren varias peticiones en
-    // paralelo sobre el mismo fichero y el SFTP de Pterodactyl, el panel más
-    // común en hosting de Minecraft, a veces las corta a medias.
+    // Primero con varios trozos a la vez (16, no los 64 de fastGet/fastPut, que el SFTP de
+    // Pterodactyl a veces cortaba a medias); si falla, por streams, un trozo detrás de otro.
     async download(remote, local, total, onProgress) {
+      try {
+        await sftpPipelinedGet(client, remote, local, onProgress)
+        return
+      } catch (e) {
+        console.warn(`[SFTP] Descarga en paralelo fallida (${(e as Error).message}), se reintenta un trozo detrás de otro`)
+      }
       let transferred = 0
       const counter = new PassThrough()
       counter.on('data', (chunk: Buffer) => {
@@ -187,14 +295,20 @@ async function openSftp(site: FtpSite, password: string): Promise<Session> {
     },
     downloadDir: async (remote, local) => { await client.downloadDir(remote, local) },
     async upload(local, remote, onProgress) {
-      const total = (await fs.stat(local)).size
-      let transferred = 0
-      const input = fs.createReadStream(local)
-      input.on('data', (chunk: Buffer | string) => {
-        transferred += chunk.length
-        onProgress(transferred, total)
-      })
-      await client.put(input, remote)
+      try {
+        await sftpPipelinedPut(client, local, remote, onProgress)
+      } catch (e) {
+        // Si el servidor no se lleva bien con varias escrituras a la vez, un trozo detrás de otro
+        console.warn(`[SFTP] Subida en paralelo fallida (${(e as Error).message}), se reintenta un trozo detrás de otro`)
+        const total = (await fs.stat(local)).size
+        let transferred = 0
+        const input = fs.createReadStream(local)
+        input.on('data', (chunk: Buffer | string) => {
+          transferred += chunk.length
+          onProgress(transferred, total)
+        })
+        await client.put(input, remote)
+      }
     },
     uploadDir: async (local, remote) => { await client.uploadDir(local, remote) },
     async remove(target, isDir) {

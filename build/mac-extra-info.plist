@@ -4,5 +4,11 @@
 <dict>
   <key>NSCameraUsageDescription</key>
   <string>ModpackLauncher necesita acceso a la cámara para escanear códigos QR de modpacks.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Así podrás instalar los modpacks (.fpack) que guardes en el Escritorio con solo hacer doble clic.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Así podrás instalar los modpacks (.fpack) que descargues con solo hacer doble clic.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Así podrás instalar los modpacks (.fpack) que tengas en Documentos con solo hacer doble clic.</string>
 </dict>
 </plist>

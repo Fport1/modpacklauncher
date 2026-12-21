@@ -145,11 +145,31 @@ function decryptManifest(payload: EncryptedPayload, password: string): ModpackMa
 
 // ── Manifest fetching ──────────────────────────────────────────────────────
 
-export async function fetchManifest(url: string, key?: string): Promise<ModpackManifest> {
+export async function fetchManifest(url: string, key?: string, depth = 0): Promise<ModpackManifest> {
+  url = url.trim()
+  // Se acepta también el enlace de instalar de una web (modpacklauncher://install?url=…)
+  if (/^modpacklauncher:/i.test(url)) {
+    const inner = new URL(url).searchParams.get('url')
+    if (!inner) throw new Error('Ese enlace del launcher no lleva la dirección del modpack.')
+    url = inner
+  }
+  if (!/^https?:\/\//i.test(url)) throw new Error('El enlace tiene que empezar por https://')
   const { data } = await axios.get<unknown>(url, {
     timeout: 15_000,
     headers: { 'Cache-Control': 'no-cache' }
   })
+
+  // Un .fpack «de enlace» subido a internet: lleva dentro la dirección del modpack
+  if (data && typeof data === 'object' && typeof (data as Record<string, unknown>).manifestUrl === 'string' && depth < 2) {
+    const d = data as { manifestUrl: string; accessKey?: string }
+    return fetchManifest(d.manifestUrl, key ?? d.accessKey, depth + 1)
+  }
+  if (typeof data === 'string' && /<html|<!doctype/i.test(data.slice(0, 500))) {
+    throw new Error('Ese enlace es una página web, no un modpack. Usa el enlace del modpack (el que termina en modpack.json), el botón «Instalar» de la web o el archivo .fpack.')
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('Ese enlace no es de un modpack. Si es un archivo .fpack, descárgalo y ábrelo en Modpacks › Con un archivo .fpack.')
+  }
 
   if (data && typeof data === 'object' && (data as Record<string, unknown>).enc === true) {
     if (!key) {
