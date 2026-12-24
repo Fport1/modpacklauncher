@@ -8,6 +8,8 @@ export class CancelError extends Error {
 }
 
 interface CancelScope {
+  /** Id de la operación (la de su tarjeta), para poder cancelar solo esa */
+  id?: string
   cancelled: boolean
   controller: AbortController
 }
@@ -18,8 +20,8 @@ interface CancelScope {
 const als = new AsyncLocalStorage<CancelScope>()
 const activeScopes = new Set<CancelScope>()
 
-export async function runCancellable<T>(fn: () => Promise<T>): Promise<T> {
-  const scope: CancelScope = { cancelled: false, controller: new AbortController() }
+export async function runCancellable<T>(fn: () => Promise<T>, id?: string): Promise<T> {
+  const scope: CancelScope = { id, cancelled: false, controller: new AbortController() }
   activeScopes.add(scope)
   try {
     return await als.run(scope, fn)
@@ -32,9 +34,15 @@ export function getAbortSignal(): AbortSignal | undefined {
   return als.getStore()?.controller.signal
 }
 
-// The UI exposes a single cancel button, so cancelling stops every running operation.
-export function requestCancel(): void {
-  for (const scope of activeScopes) {
+/**
+ * Con el id de una operación que lo tiene, se cancela solo esa. Las demás no llevan id: su
+ * botón las cancela a todas, como siempre, pero ya no se lleva por delante a las que sí lo
+ * tienen (una exportación en segundo plano, por ejemplo).
+ */
+export function requestCancel(id?: string): void {
+  const own = id ? [...activeScopes].filter((s) => s.id === id) : []
+  const targets = own.length ? own : [...activeScopes].filter((s) => !s.id || !id)
+  for (const scope of targets) {
     scope.cancelled = true
     scope.controller.abort()
   }

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { ModpackProtection } from '../../../shared/types'
 import { useStore } from '../store'
 import G from './ui/Glyph'
+import AccountPicker from './AccountPicker'
 
 // Aviso antes de instalar un modpack protegido: cuándo caduca (en tu hora y en la del
 // creador), con qué cuenta habrá que jugarlo y qué se podrá cambiar.
@@ -64,12 +65,7 @@ export default function ProtectionNotice({ protection, accountId, onAccount }: {
           {accounts.length === 0 ? (
             <p className="text-amber-300">Añade una cuenta en Ajustes antes de instalarlo.</p>
           ) : (
-            <select value={accountId ?? ''} onChange={(e) => onAccount(e.target.value)}
-              className="w-full bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent">
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>{acc.username} · {acc.type === 'microsoft' ? 'Premium' : 'No premium'}</option>
-              ))}
-            </select>
+            <AccountPicker value={accountId} onChange={onAccount} />
           )}
         </div>
       )}

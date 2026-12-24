@@ -44,6 +44,8 @@ export default defineConfig({
       }
     },
     plugins: [react()],
+    // El código de la interfaz se queda en memoria tal cual: comprimido ocupa la mitad
+    build: { minify: 'esbuild' },
     optimizeDeps: {
       exclude: ['monaco-editor'],
       include: ['three', 'three/examples/jsm/controls/OrbitControls.js']

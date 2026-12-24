@@ -7,7 +7,6 @@ import ContextMenu from '../components/ui/ContextMenu'
 import { IconEdit, IconFolder } from '../components/ui/icons'
 import InstanceDetailModal from '../components/InstanceDetailModal'
 import RamSlider from '../components/RamSlider'
-import ExportModpackModal from '../components/ExportModpackModal'
 import FpackSaveModal from '../components/FpackSaveModal'
 import TransferModal from '../components/TransferModal'
 import ProtectionNotice from '../components/ProtectionNotice'
@@ -438,7 +437,7 @@ export default function InstancesPage() {
     return !!inst
   }), [])
   const [fullDetailInstance, setFullDetailInstance] = useState<Instance | null>(null)
-  const [exportInstance, setExportInstance] = useState<Instance | null>(null)
+  const setExportInstance = useStore((s) => s.openExport)
   const [duplicateSource, setDuplicateSource] = useState<Instance | null>(null)
   const [transferSource, setTransferSource] = useState<Instance | null>(null)
   const [duplicateStep, setDuplicateStep] = useState(-1)
@@ -478,12 +477,12 @@ export default function InstancesPage() {
   const [justCreated, setJustCreated] = useState<Instance | null>(null)
   const [bannerLeaving, setBannerLeaving] = useState(false)
   const createdTimers = useRef<ReturnType<typeof setTimeout>[]>([])
-  /** Instancia Horizon: Minecraft 26.3 en Rust. La versión de Horizon se baja y prepara al darle a Jugar. */
+  /** Instancia Horizon: Minecraft en Rust. Al darle a Jugar se baja la versión más nueva, y es ella la que dice qué Minecraft es. */
   async function createHorizon() {
     try {
       const inst = await window.api.instances.create({
-        name: 'Horizon', minecraft: '26.3', modloader: 'vanilla', kind: 'horizon',
-        description: 'Minecraft 26.3 reescrito en Rust (Horizon). La primera vez prepara sus archivos a partir de tu Minecraft.',
+        name: 'Horizon', minecraft: '26.4.1', modloader: 'vanilla', kind: 'horizon',
+        description: 'Minecraft reescrito en Rust (Horizon). La primera vez prepara sus archivos a partir de tu Minecraft.',
         maxMemory: 4096, minMemory: 512
       })
       addInstance(inst)
@@ -1264,14 +1263,6 @@ export default function InstancesPage() {
         />
       )}
 
-      {/* ── Export modpack modal ── */}
-      {exportInstance && (
-        <ExportModpackModal
-          instance={exportInstance}
-          onClose={() => setExportInstance(null)}
-        />
-      )}
-
       {/* ── Duplicate modal ── */}
       {duplicateSource && (
         <DuplicateModal
@@ -1472,7 +1463,7 @@ export default function InstancesPage() {
                 <div className="w-12 h-12 rounded-xl bg-orange-400/10 group-hover:bg-orange-400/20 flex items-center justify-center text-xl shrink-0 text-orange-300"><G n="crab" /></div>
                 <div className="min-w-0">
                   <p className="font-semibold text-text-primary text-sm">Horizon <span className="text-[11px] font-normal text-orange-300 ml-1">experimental</span></p>
-                  <p className="text-[13px] text-text-muted mt-0.5">Minecraft 26.3 reescrito en Rust: más rápido, con sus propios mods. Los mods de Java no funcionan.</p>
+                  <p className="text-[13px] text-text-muted mt-0.5">Minecraft reescrito en Rust: más rápido, con sus propios mods. Los mods de Java no funcionan.</p>
                 </div>
               </button>
             </div>

@@ -3,7 +3,8 @@ import path from 'path'
 import { PassThrough, Readable, Writable } from 'stream'
 import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
 import { Client as FtpClient } from 'basic-ftp'
-import SftpClient from 'ssh2-sftp-client'
+import type SftpClient from 'ssh2-sftp-client'
+import { lazyClass } from './lazyModule'
 import { v4 as uuidv4 } from 'uuid'
 import type { FtpSite, FtpSiteInput, RemoteEntry, LocalEntry, FtpConnectionState } from '../shared/types'
 import { parseHostInput } from '../shared/ftpHost'
@@ -145,6 +146,8 @@ interface SftpRaw {
  * Bajar un archivo con varios trozos pedidos a la vez: lo mismo que la subida, en sentido
  * contrario. Con get() se pedía un trozo, se esperaba y luego el siguiente.
  */
+const loadSftp = lazyClass<typeof SftpClient>('ssh2-sftp-client')
+
 export async function sftpPipelinedGet(client: SftpClient, remote: string, local: string, onProgress: (done: number, total: number) => void): Promise<void> {
   const sftp = (client as unknown as { sftp?: SftpRaw }).sftp
   if (!sftp) throw new Error('sin conexión SFTP')
@@ -232,7 +235,7 @@ export async function sftpPipelinedPut(client: SftpClient, local: string, remote
 }
 
 async function openSftp(site: FtpSite, password: string): Promise<Session> {
-  const client = new SftpClient()
+  const client = new (loadSftp())()
   await client.connect({
     host: site.host,
     port: site.port,

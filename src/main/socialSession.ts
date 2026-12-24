@@ -49,6 +49,7 @@ export function hasSocialSession(): boolean {
 }
 
 export function registerSocialSession(): void {
+  ipcMain.handle('social-session:has', () => hasSocialSession())
   ipcMain.handle('social-session:get', (_e, key: string) => load()[key] ?? null)
   ipcMain.handle('social-session:set', (e, key: string, value: Value) => {
     load()[key] = value

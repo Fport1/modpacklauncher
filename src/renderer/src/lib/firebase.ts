@@ -40,6 +40,7 @@ class LauncherPersistence {
   }
   async _set(key: string, value: unknown): Promise<void> {
     await window.api.socialSession.set(key, value)
+    if (key.startsWith('firebase:authUser')) window.dispatchEvent(new Event('ml:social'))
   }
   async _get<T>(key: string): Promise<T | null> {
     return (await window.api.socialSession.get(key)) as T | null

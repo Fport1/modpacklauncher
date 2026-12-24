@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { nav } from '../nav'
 import type { DiskInfo, StorageChild } from '../../../shared/types'
+import G from './ui/Glyph'
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B'
@@ -58,13 +59,22 @@ function useCountUp(target: number, durationMs = 400): number {
   return value
 }
 
+/** Lo último que se midió: al volver a abrir se enseña al momento en vez de medirlo todo otra vez. */
+let lastScan: { bytes: number; files: number; at: number } | null = null
+
+type Crumb = { rel: string; label: string }
+
 export default function StorageModal({ onClose }: { onClose: () => void }) {
-  const [scanning, setScanning] = useState(true)
-  const [scanned, setScanned] = useState(0)
-  const [files, setFiles] = useState(0)
+  const [scanning, setScanning] = useState(!lastScan)
+  const [scanned, setScanned] = useState(lastScan?.bytes ?? 0)
+  const [files, setFiles] = useState(lastScan?.files ?? 0)
   const [current, setCurrent] = useState('')
   const [disk, setDisk] = useState<DiskInfo | null>(null)
-  const [trail, setTrail] = useState<{ rel: string; label: string }[]>([{ rel: '', label: 'Todo' }])
+  const [trail, setTrail] = useState<Crumb[]>([{ rel: '', label: 'Todo' }])
+  /** Carpetas de las que se ha vuelto, para el botón «adelante» del ratón */
+  const ahead = useRef<Crumb[]>([])
+  const listRef = useRef<HTMLDivElement>(null)
+  const loadSeq = useRef(0)
   const [children, setChildren] = useState<StorageChild[]>([])
   const [confirmRel, setConfirmRel] = useState<string | null>(null)
   const [busyRel, setBusyRel] = useState<string | null>(null)
@@ -77,6 +87,8 @@ export default function StorageModal({ onClose }: { onClose: () => void }) {
     // pila, o el siguiente "atras" se gastaria cerrando un modal ya cerrado.
     const baseSize = nav.size()
     nav.push(() => onClose())
+    // Dentro de una carpeta, «atrás» sube un nivel; solo en la raíz cierra la ventana
+    const dropOverlay = nav.pushOverlay((dir) => dir === 'back' ? backRef.current() : forwardRef.current())
 
     const unsub = window.api.storage.onScanProgress((p) => {
       setScanned(p.bytes)
@@ -84,44 +96,98 @@ export default function StorageModal({ onClose }: { onClose: () => void }) {
       setCurrent(p.current)
     })
 
-    ;(async () => {
-      const result = await window.api.storage.scan()
-      setScanned(result.bytes)
-      setFiles(result.files)
-      setScanning(false)
-      setDisk(await window.api.storage.disk())
-      setChildren(await window.api.storage.children(''))
-    })()
+    if (lastScan) void show(trail, false)
+    else void measure()
 
     return () => {
       unsub()
+      dropOverlay()
       nav.clearFrom(baseSize)
     }
   }, [])
+
+  /** Mide todas las carpetas del launcher (lo único que tarda) */
+  async function measure(): Promise<void> {
+    setScanning(true)
+    try {
+      const result = await window.api.storage.scan()
+      lastScan = { bytes: result.bytes, files: result.files, at: Date.now() }
+      setScanned(result.bytes)
+      setFiles(result.files)
+    } finally { setScanning(false) }
+    ahead.current = []
+    await show([{ rel: '', label: 'Todo' }], false)
+  }
+
+  /** Enseña una carpeta ya medida: es inmediato */
+  async function show(next: Crumb[], scrollTop = true): Promise<void> {
+    const seq = ++loadSeq.current
+    setTrail(next)
+    setConfirmRel(null)
+    const list = await window.api.storage.children(next[next.length - 1].rel)
+    if (seq !== loadSeq.current) return
+    setChildren(list)
+    if (scrollTop) listRef.current?.scrollTo({ top: 0 })
+    setDisk(await window.api.storage.disk())
+  }
 
   async function refresh(rel: string): Promise<void> {
     setChildren(await window.api.storage.children(rel))
     setDisk(await window.api.storage.disk())
   }
 
-  async function enter(child: StorageChild): Promise<void> {
+  function enter(child: StorageChild): void {
     if (!child.isDir || child.childCount === 0) return
-    setTrail([...trail, { rel: child.rel, label: FRIENDLY[child.name] ?? child.name }])
-    setChildren(await window.api.storage.children(child.rel))
+    ahead.current = []
+    void show([...trail, { rel: child.rel, label: FRIENDLY[child.name] ?? child.name }])
   }
 
-  async function goTo(index: number): Promise<void> {
-    const next = trail.slice(0, index + 1)
-    setTrail(next)
-    setChildren(await window.api.storage.children(next[next.length - 1].rel))
+  function goTo(index: number): void {
+    ahead.current = [...ahead.current, ...trail.slice(index + 1).reverse()]
+    void show(trail.slice(0, index + 1))
   }
+
+  function back(): boolean {
+    if (trail.length < 2) return false
+    ahead.current = [...ahead.current, trail[trail.length - 1]]
+    void show(trail.slice(0, -1))
+    return true
+  }
+
+  function forward(): boolean {
+    const next = ahead.current[ahead.current.length - 1]
+    if (next) {
+      ahead.current = ahead.current.slice(0, -1)
+      void show([...trail, next])
+    }
+    return true
+  }
+
+  // Los atajos se registran una vez: siempre llaman a la versión actual
+  const backRef = useRef(back)
+  const forwardRef = useRef(forward)
+  backRef.current = back
+  forwardRef.current = forward
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) { e.preventDefault(); backRef.current() }
+      else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); forwardRef.current() }
+      else if (e.key === 'Escape' && !backRef.current()) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   async function remove(rel: string): Promise<void> {
     setBusyRel(rel)
     setConfirmRel(null)
     try {
       await window.api.storage.delete(rel)
-      setScanned((b) => b - (children.find((c) => c.rel === rel)?.bytes ?? 0))
+      const freed = children.find((c) => c.rel === rel)?.bytes ?? 0
+      setScanned((b) => b - freed)
+      if (lastScan) lastScan.bytes -= freed
+      ahead.current = []
       await refresh(here.rel)
     } finally {
       setBusyRel(null)
@@ -186,9 +252,13 @@ export default function StorageModal({ onClose }: { onClose: () => void }) {
 
         {/* Migas de pan */}
         <div className="flex items-center gap-1 px-6 py-2.5 border-b border-border text-xs overflow-x-auto">
+          <button onClick={back} disabled={trail.length < 2} title="Volver a la carpeta anterior"
+            className="flex items-center gap-1.5 mr-2 px-2.5 py-1.5 rounded-lg border border-border text-text-secondary hover:text-text-primary hover:bg-bg-hover disabled:opacity-35 disabled:hover:bg-transparent flex-shrink-0 transition-colors">
+            <G n="arrowLeft" /> Atrás
+          </button>
           {trail.map((crumb, i) => (
             <span key={crumb.rel} className="flex items-center gap-1 flex-shrink-0">
-              {i > 0 && <span className="text-text-muted">›</span>}
+              {i > 0 && <G n="chevronRight" className="text-text-muted" />}
               <button
                 onClick={() => goTo(i)}
                 disabled={i === trail.length - 1}
@@ -203,7 +273,7 @@ export default function StorageModal({ onClose }: { onClose: () => void }) {
         </div>
 
         {/* Listado */}
-        <div className="flex-1 overflow-y-auto px-3 py-2">
+        <div ref={listRef} className="flex-1 overflow-y-auto px-3 py-2">
           {scanning && children.length === 0 && (
             <div className="py-16 text-center">
               <div className="inline-block w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin" />
@@ -297,6 +367,10 @@ export default function StorageModal({ onClose }: { onClose: () => void }) {
             className="text-xs text-text-muted hover:text-text-primary transition-colors"
           >
             Abrir esta carpeta
+          </button>
+          <button onClick={() => void measure()} disabled={scanning}
+            className="text-xs text-text-muted hover:text-text-primary disabled:opacity-50 transition-colors">
+            {scanning ? 'Midiendo…' : lastScan ? `Volver a medir (medido a las ${new Date(lastScan.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : 'Volver a medir'}
           </button>
           <span className="text-[11px] text-text-muted">
             Los datos compartidos se vuelven a descargar solos; los mundos no.

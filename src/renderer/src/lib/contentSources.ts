@@ -27,6 +27,8 @@ export interface SourceResult {
   platforms: string[]
   /** Versiones de Minecraft que dice soportar (puede venir vacío). */
   gameVersions: string[]
+  /** CurseForge: qué loader y versión van juntos en algún archivo («fabric|1.21.1») */
+  pairs?: string[]
   updated?: number
   clientSide?: string
   serverSide?: string
@@ -159,8 +161,18 @@ export function sourcesFor(ctx: SearchContext): SourceId[] {
 
 const sameMajor = (a: string, b: string): boolean => a.split('.').slice(0, 2).join('.') === b.split('.').slice(0, 2).join('.')
 
-/** 'yes' seguro, 'maybe' probable (misma versión mayor o sin datos), 'no'. */
-export function compatibility(ctx: SearchContext, platforms: string[], gameVersions: string[]): 'yes' | 'maybe' | 'no' {
+/** «Solo lo 100% compatible»: esconder también lo que dice «Quizá». Se recuerda entre ventanas. */
+const STRICT_KEY = 'ml-solo-seguro'
+export const strictCompat = (): boolean => localStorage.getItem(STRICT_KEY) === '1'
+export const setStrictCompat = (on: boolean): void => localStorage.setItem(STRICT_KEY, on ? '1' : '0')
+
+/**
+ * 'yes' seguro, 'maybe' probable (misma versión mayor o sin datos), 'no'.
+ * `pairs` («loader|versión») es lo que dice CurseForge archivo a archivo: sin eso, un mod con
+ * Fabric 1.20 y Forge 1.21 parecería tener también Fabric 1.21.
+ */
+export function compatibility(ctx: SearchContext, platforms: string[], gameVersions: string[], pairs?: string[]): 'yes' | 'maybe' | 'no' {
+  let sure = true
   const plats = platforms.map((p) => p.toLowerCase())
   if (ctx.kind === 'plugin' && plats.length) {
     const accepts = PLUGIN_COMPAT[ctx.loader] ?? [ctx.loader]
@@ -169,9 +181,12 @@ export function compatibility(ctx: SearchContext, platforms: string[], gameVersi
     const known = plats.filter((p) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(p))
     // Quilt carga mods de Fabric
     if (known.length && !known.includes(ctx.loader) && !(ctx.loader === 'quilt' && known.includes('fabric'))) return 'no'
+    // Sin decir para qué loader es, o sin un archivo para ese loader y esa versión a la vez
+    if (!known.length) sure = false
+    else if (pairs && !pairs.some((x) => x === `${ctx.loader}|${ctx.minecraft}` || (ctx.loader === 'quilt' && x === `fabric|${ctx.minecraft}`))) sure = false
   }
   if (!ctx.minecraft || !gameVersions.length) return 'maybe'
-  if (gameVersions.includes(ctx.minecraft)) return 'yes'
+  if (gameVersions.includes(ctx.minecraft)) return sure ? 'yes' : 'maybe'
   if (gameVersions.some((v) => sameMajor(v, ctx.minecraft))) return 'maybe'
   return 'no'
 }
@@ -305,6 +320,7 @@ async function curseSearch(ctx: SearchContext, q: string, page: number, f: Searc
     author: m.authors?.[0]?.name, pageUrl: m.links?.websiteUrl, categories: (m.categories ?? []).map((c) => c.name),
     platforms: ctx.kind === 'plugin' ? ['bukkit'] : [...new Set((m.latestFilesIndexes ?? []).map((i) => CF_LOADER_NAME[i.modLoader ?? 0]).filter(Boolean))],
     gameVersions: [...new Set((m.latestFilesIndexes ?? []).map((i) => i.gameVersion))], updated: Date.parse(m.dateModified) || undefined,
+    pairs: (m.latestFilesIndexes ?? []).flatMap((i) => (CF_LOADER_NAME[i.modLoader ?? 0] ? [`${CF_LOADER_NAME[i.modLoader ?? 0]}|${i.gameVersion}`] : [])),
   }))
 }
 

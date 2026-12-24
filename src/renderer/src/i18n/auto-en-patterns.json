@@ -108,5 +108,18 @@
 ["Tus {0} teclas, también las de los mods", "Your {0} keys, including mod ones"],
 ["Nueva versión disponible: v{0}", "New version available: v{0}"],
 ["{0} · cuenta Microsoft", "{0} · Microsoft account"],
-["{0} · cuenta offline", "{0} · offline account"]
+["{0} · cuenta offline", "{0} · offline account"],
+["Ha mirado {0} cosas","It checked {0} things"],
+["Desactivar el mod {0}","Disable the mod {0}"],
+["Activar el mod {0}","Enable the mod {0}"],
+["Quitar el mod {0} (se puede restaurar)","Remove the mod {0} (can be restored)"],
+["Poner la RAM máxima en {0} GB","Set maximum RAM to {0} GB"],
+["Volver a medir (medido a las {0})","Measure again (measured at {0})"],
+["Hay {0} modpacks con versiones nuevas.","{0} modpacks have new versions."],
+["No se pudieron comprobar {0} modpacks.","{0} modpacks could not be checked."],
+["Subiendo ZIP ({0} MB)...","Uploading ZIP ({0} MB)..."],
+["Analizando archivos... ({0} encontrados)","Scanning files... ({0} found)"],
+["Empaquetando {0}/{1}","Packing {0}/{1}"],
+["Publicada la v{0}","v{0} published"],
+["Se exporta un modpack cada vez: cuando termine este podrás exportar «{0}».","One modpack is exported at a time: when this one finishes you can export “{0}”."]
 ]

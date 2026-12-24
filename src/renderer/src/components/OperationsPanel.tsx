@@ -111,8 +111,19 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
 
   function cancel() {
     setCancelling(true)
-    window.api.cancel().catch(() => {})
+    window.api.cancel(op.id).catch(() => {})
   }
+
+  // La exportación tiene su propio cuadro con los pasos: desde aquí se vuelve a él
+  const exportSession = useStore((s) => s.exportSession)
+  const canReopen = op.type === 'export-modpack' && !!exportSession?.minimized
+  function reopen() { useStore.getState().patchExport({ minimized: false }) }
+  const reopenBtn = canReopen && (
+    <button onClick={reopen}
+      className="w-full py-1.5 text-[11px] font-semibold text-white bg-accent hover:bg-accent-hover rounded-lg transition-colors">
+      {isDone ? 'Ver el resultado y el enlace' : isError ? 'Volver a la exportación' : 'Ver los pasos'}
+    </button>
+  )
 
   function copyLog() {
     const lines = [
@@ -194,6 +205,7 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
             </button>
           )}
         </div>
+        {reopenBtn && <div className="px-3 pb-2.5">{reopenBtn}</div>}
       </div>
     )
   }
@@ -222,6 +234,7 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
 
       {/* body */}
       <div className="px-3 py-2.5 space-y-2 select-text">
+        {reopenBtn}
         {op.message && isRunning && (
           <p className="text-[11px] text-text-secondary break-words">{op.message}</p>
         )}
@@ -246,7 +259,7 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
         {isRunning && (d?.bytes != null || d?.filesTotal != null || d?.file) && (
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] bg-bg-primary/60 rounded-lg px-2.5 py-2">
             {d?.bytes != null && (<>
-              <span className="text-text-muted">Descargado</span>
+              <span className="text-text-muted">{op.type === 'export-modpack' || op.type === 'ftp-upload' ? 'Subido' : 'Descargado'}</span>
               <span className="text-text-secondary text-right font-mono">{fmtBytes(d.bytes)}{d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ''}</span>
               <span className="text-text-muted">Velocidad</span>
               <span className={`text-right font-mono ${d.speed ? 'text-text-secondary' : 'text-amber-400'}`}>{d.speed ? `${fmtBytes(d.speed)}/s` : 'sin datos ahora mismo'}</span>
@@ -264,7 +277,7 @@ function OpChip({ op, onDismiss }: { op: Operation; onDismiss: () => void }) {
 
         {stalled && (
           <p className="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-            Sin novedades desde hace {fmtDuration(idle)}. Si no avanza, el launcher lo reintenta solo; el historial de abajo dice en qué paso está.
+            Sin novedades desde hace {fmtDuration(idle)}. El historial de abajo dice en qué paso está.
           </p>
         )}
 
@@ -314,14 +327,20 @@ export default function OperationsPanel() {
     removeOperation: s.removeOperation,
   }), shallow)
 
-  const ops = [...operations.values()]
+  // Con el cuadro de exportar abierto, su tarjeta sobraría (y lo taparía)
+  const exportOpen = useStore((s) => !!s.exportSession && !s.exportSession.minimized)
+  const ops = [...operations.values()].filter((o) => !(o.type === 'export-modpack' && exportOpen))
   if (ops.length === 0) return null
 
   return (
     <div className="fixed bottom-4 right-4 flex flex-col-reverse gap-2 z-50 items-end pointer-events-none">
       {ops.map((op) => (
         <div key={op.id} className="pointer-events-auto">
-          <OpChip op={op} onDismiss={() => removeOperation(op.id)} />
+          <OpChip op={op} onDismiss={() => {
+            removeOperation(op.id)
+            const s = useStore.getState().exportSession
+            if (op.type === 'export-modpack' && s?.minimized && !s.busy) useStore.getState().closeExport()
+          }} />
         </div>
       ))}
     </div>

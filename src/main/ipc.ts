@@ -121,7 +121,7 @@ import { setTelemetryEnabled, startTelemetry } from './telemetry'
 import { setAiLearningEnabled, startAiCommunity } from './aiCommunity'
 import { hasSocialSession } from './socialSession'
 import { listAssetSources, listAssetDir, readAssetFile } from './assets'
-import { analyzeWithAI } from './ai'
+import { registerAiChat, writeAiQuestion } from './aiChat'
 import { getFriends, addFriend, removeFriend } from './friends'
 import { errorsLogPath, getLogBuffer, logRendererError } from './logger'
 import { analyzeUpload, inMcRange } from './fport1Analyze'
@@ -244,6 +244,9 @@ async function announceInstance(instanceId: string): Promise<void> {
   if (inst) broadcast('instances:updated', inst)
 }
 
+/** Con qué pregunta empieza una IA de terminal */
+interface AiQuestion { text: string; attachment?: { name: string; text: string } }
+
 function makeOpEmitter(name: string, type: string) {
   const id = uuidv4()
   broadcast('ops:update', { id, name, type, status: 'running', startedAt: Date.now() })
@@ -277,7 +280,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
 
   // ── Cancel ──────────────────────────────────────────────────────────────────
 
-  ipcMain.handle('operation:cancel', () => requestCancel())
+  ipcMain.handle('operation:cancel', (_e, id?: string) => requestCancel(id))
 
   // ── Accounts ────────────────────────────────────────────────────────────────
 
@@ -586,7 +589,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       const op = makeOpEmitter(label, 'install-minecraft')
       try {
         await runCancellable(async () => {
-          await installMinecraftVersion(version, (current, total, message) => op.progress(message, current, total))
+          await installMinecraftVersion(version, (current, total, message, detail) => op.progress(message, current, total, detail), true)
           if (modloader && modloader !== 'vanilla') {
             const fake = { modloader: modloader as Instance['modloader'], modloaderVersion, minecraft: version } as Instance
             await installModloader(fake, (current, total, message) => op.progress(message, current, total))
@@ -750,10 +753,17 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     }
     const op = makeOpEmitter(`Exportando ${params.name}`, 'export-modpack')
     try {
-      const url = await exportModpack(params, (message, current, total) => {
-        op.progress(message, current, total)
-        e.sender.send('modpacks:export-progress', { message, current, total })
-      })
+      // Los pasos de archivos avisan por cada uno: con unas pocas veces por segundo basta
+      let lastSent = 0
+      let lastStep = -1
+      const url = await runCancellable(() => exportModpack(params, (message, current, total, detail) => {
+        const now = Date.now()
+        if (Math.floor(current) === lastStep && detail?.file && now - lastSent < 120) return
+        lastSent = now
+        lastStep = Math.floor(current)
+        op.progress(message, current, total, detail)
+        if (!e.sender.isDestroyed()) e.sender.send('modpacks:export-progress', { message, current, total, detail })
+      }), op.id)
       await savePublishedModpack({
         id: `${params.repoName}-${params.version}-${Date.now()}`,
         name: params.name,
@@ -765,9 +775,10 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         accessKey: params.accessKey || undefined,
         instanceId: params.instanceId
       })
-      op.done()
+      op.done(`Publicada la v${params.version}`)
       return url
     } catch (err) {
+      if (err instanceof CancelError) { op.done('Exportación cancelada'); throw new Error('EXPORT_CANCELLED') }
       op.error(describeError(err, 'Error al exportar'))
       throw err
     }
@@ -965,12 +976,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
 
   // ── AI analysis ─────────────────────────────────────────────────────────────
 
-  ipcMain.handle('ai:analyze', async (_e, content: string, type: 'crash' | 'log', configId: string) => {
-    const s = settingsStore.getAll()
-    const config = (s.aiConfigs ?? []).find(c => c.id === configId)
-    if (!config) throw new Error('Configuración de IA no encontrada. Configúrala en Ajustes.')
-    return analyzeWithAI(content, type, config)
-  })
+  registerAiChat(() => settingsStore.getAll())
 
   // ── Java ────────────────────────────────────────────────────────────────────
 
@@ -1952,7 +1958,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
   })
 
   // Abre una IA de terminal (Claude Code, Codex, Gemini) ya conectada al launcher en la carpeta del juego
-  ipcMain.handle('ai:open-terminal', async (_e, instanceId: string, tool: 'claude' | 'codex' | 'gemini' | 'grok') => {
+  ipcMain.handle('ai:open-terminal', async (_e, instanceId: string, tool: 'claude' | 'codex' | 'gemini' | 'grok', question?: AiQuestion) => {
     const inst = (await loadInstances()).find((i) => i.id === instanceId)
     if (!inst) throw new Error('Instancia no encontrada')
     const gameDir = await getInstanceGameDir(instanceId)
@@ -1960,17 +1966,19 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     // Si no está instalada, el modal enseña cómo instalarla (y puede abrir una terminal que lo haga)
     const exe = await resolveCommand(tool)
     if (!exe) return { missing: await toolMissing(tool) }
-    const run = exe === tool ? tool : process.platform === 'win32' ? `"${exe}"` : `'${exe.replace(/'/g, `'\\''`)}'`
+    const run = (exe === tool ? tool : process.platform === 'win32' ? `"${exe}"` : `'${exe.replace(/'/g, `'\\''`)}'`)
+      + (question ? ` "${await writeAiQuestion(instanceId, question.text, question.attachment)}"` : '')
     await openInTerminal({ title: `${inst.name} · ${tool}`, cwd: gameDir, win: run, unix: run })
     return { opened: true }
   })
 
   // La IA del launcher en general: su carpeta con AGENTS.md de todas las instancias y el MCP sin instancia
-  ipcMain.handle('ai:open-launcher-terminal', async (_e, tool: AiTool) => {
+  ipcMain.handle('ai:open-launcher-terminal', async (_e, tool: AiTool, question?: AiQuestion) => {
     const dir = await prepareLauncherWorkspace()
     const exe = await resolveCommand(tool)
     if (!exe) return { missing: await toolMissing(tool) }
-    const run = exe === tool ? tool : process.platform === 'win32' ? `"${exe}"` : `'${exe.replace(/'/g, `'\\''`)}'`
+    const run = (exe === tool ? tool : process.platform === 'win32' ? `"${exe}"` : `'${exe.replace(/'/g, `'\\''`)}'`)
+      + (question ? ` "${await writeAiQuestion(null, question.text, question.attachment)}"` : '')
     await openInTerminal({ title: `Modpack Launcher · ${tool}`, cwd: dir, win: run, unix: run })
     return { opened: true }
   })

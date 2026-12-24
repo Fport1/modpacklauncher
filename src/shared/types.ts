@@ -165,6 +165,30 @@ export interface AIConfig {
   ollamaUrl?: string
 }
 
+/** Una IA con la que se puede chatear */
+export interface AiEngine {
+  id: string
+  label: string
+  detail: string
+  provider: AIConfig['provider']
+}
+
+/** Un cambio que propone la IA: no se hace hasta que el jugador pulsa su botón */
+export interface AiChatProposal {
+  id: string
+  label: string
+  reason?: string
+  /** Contenido nuevo del archivo, si es uno */
+  preview?: string
+}
+
+export interface AiChatReply {
+  text: string
+  proposals: AiChatProposal[]
+  /** Lo que ha mirado antes de contestar */
+  looked: string[]
+}
+
 export interface Settings {
   javaPath: string
   maxMemory: number
@@ -177,9 +201,14 @@ export interface Settings {
   modInstallChannel: 'all' | 'stable'
   launchAtStartup: boolean
   aiConfigs: AIConfig[]
+  /** IA predeterminada: el id de una de aiConfigs, o «chatgpt» para la cuenta conectada */
   aiDefaultId?: string
+  /** Usar la cuenta de ChatGPT (la sesión la guarda Codex, no el launcher) */
+  aiChatgpt?: boolean
   language: 'es' | 'en'
   showConsole: boolean
+  /** Cerrar la interfaz con la ventana minimizada para liberar memoria. auto: salvo con sesión en Amigos (dejarían de llegar los avisos de mensajes) */
+  uiSleep?: 'auto' | 'always' | 'never'
   /** Herramientas de desarrollo de Chromium (enseñan, entre otras cosas, el tamaño de la ventana al cambiarlo). */
   devTools: boolean
   /** Estadísticas de uso anónimas. */

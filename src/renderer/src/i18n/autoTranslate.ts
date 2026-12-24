@@ -1,6 +1,3 @@
-import dict from './auto-en.json'
-import patternList from './auto-en-patterns.json'
-
 // Traducción al inglés de todo el launcher.
 //
 // La mayor parte de la interfaz tiene el texto en español escrito directamente
@@ -14,15 +11,23 @@ import patternList from './auto-en-patterns.json'
 // interfaz: campos de texto, código, y cualquier cosa dentro de
 // [data-no-translate] o translate="no" (mensajes del chat, nombres de mods…).
 
-const map = new Map<string, string>(Object.entries(dict as Record<string, string>))
-map.set('En', 'In')
-map.set('En «', 'In «')
+const map = new Map<string, string>()
+let patterns: { re: RegExp; en: string }[] = []
+
+/** El diccionario solo se carga si el launcher está en inglés */
+async function loadDict(): Promise<void> {
+  if (map.size) return
+  const [dict, patternList] = await Promise.all([import('./auto-en.json'), import('./auto-en-patterns.json')])
+  for (const [es, en] of Object.entries((dict.default ?? dict) as Record<string, string>)) map.set(es, en)
+  map.set('En', 'In')
+  map.set('En «', 'In «')
+  patterns = ((patternList.default ?? patternList) as unknown as [string, string][]).map(([es, en]) => ({
+    re: new RegExp('^' + escapeRe(es).replace(/\\\{(\d+)\\\}/g, '([\\s\\S]*?)') + '$'),
+    en,
+  }))
+}
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const patterns = (patternList as [string, string][]).map(([es, en]) => ({
-  re: new RegExp('^' + escapeRe(es).replace(/\\\{(\d+)\\\}/g, '([\\s\\S]*?)') + '$'),
-  en,
-}))
 
 function translate(text: string): string | null {
   const trimmed = text.trim()
@@ -143,9 +148,17 @@ export function setAutoTranslate(language: string): void {
   document.documentElement.lang = on ? 'en' : 'es'
   if (on === enabled) return
   enabled = on
-  if (on) {
-    walk(document.body)
-    observer = new MutationObserver((muts) => {
+  if (on) void loadDict().then(() => { if (enabled && !observer) startTranslating() }).catch(() => { enabled = false })
+  else {
+    observer?.disconnect()
+    observer = null
+    restoreAll()
+  }
+}
+
+function startTranslating(): void {
+  walk(document.body)
+  observer = new MutationObserver((muts) => {
       for (const m of muts) {
         if (m.type === 'characterData') { if (!skipped(m.target.parentElement)) doText(m.target as Text) }
         else if (m.type === 'attributes') {
@@ -155,12 +168,7 @@ export function setAutoTranslate(language: string): void {
         else m.addedNodes.forEach(walk)
       }
     })
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS })
-  } else {
-    observer?.disconnect()
-    observer = null
-    restoreAll()
-  }
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS })
 }
 
 /** Para textos que se generan fuera del DOM (confirm, notificaciones…). */

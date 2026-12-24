@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import SkinAvatar from '../components/SkinAvatar'
 import PrivacySettings from '../components/PrivacySettings'
 import StorageModal from '../components/StorageModal'
 import { useStore } from '../store'
@@ -7,26 +8,11 @@ import RamSlider from '../components/RamSlider'
 import type { MinecraftAccount, AIConfig } from '../../../shared/types'
 import { OFFLINE_USERNAME_REGEX, APP_VERSION } from '../../../shared/types'
 import UpdateCheckBtn from '../components/UpdateCheckBtn'
+import { startTutorial } from '../components/Onboarding'
+import AiAccounts from '../components/ai/AiAccounts'
+import { useSearchParams } from 'react-router-dom'
 import GithubConnect, { useGithubStatus } from '../components/fport1/GithubConnect'
 import G, { type GlyphName } from '../components/ui/Glyph'
-
-
-
-function SkinAvatar({ uuid, username }: { uuid: string; username: string; size?: number }) {
-  const [src, setSrc] = useState<string | null>(null)
-  useEffect(() => {
-    setSrc(null)
-    window.api.skin.getHead(uuid).then(setSrc).catch(() => setSrc(null))
-  }, [uuid])
-
-  if (!src) {
-    return <span className="text-accent text-sm font-bold">{username[0].toUpperCase()}</span>
-  }
-  // Si la imagen no carga (sin conexión, sesión caducada) se vuelve a la inicial en vez de enseñar el texto alternativo
-  return <img src={src} alt="" onError={() => setSrc(null)} className="w-full h-full object-cover" style={{ imageRendering: 'pixelated' }} draggable={false} />
-}
-
-export { SkinAvatar }
 
 // ── AI provider icons ─────────────────────────────────────────────────────────
 function AIProviderIcon({ provider }: { provider: string }) {
@@ -187,6 +173,14 @@ export default function SettingsPage() {
   const [showToken, setShowToken] = useState(false)
 
   const [localSettings, setLocalSettings] = useState(settings)
+  // /settings?s=ia lleva directo a esa sección
+  const [params] = useSearchParams()
+  useEffect(() => {
+    const id = params.get('s')
+    if (id) setTimeout(() => document.getElementById(`ajustes-${id}`)?.scrollIntoView({ block: 'start' }), 60)
+  }, [params])
+  const [models, setModels] = useState<{ for: string; list: { id: string; label: string }[] } | null>(null)
+  const [modelsState, setModelsState] = useState<{ busy: boolean; error: string }>({ busy: false, error: '' })
 
   // AI config form state — null = list view, object = add/edit view
   type AIForm = { id?: string; label: string; provider: AIConfig['provider']; model: string; apiKey: string; ollamaUrl: string }
@@ -303,13 +297,28 @@ ${account.type === 'microsoft'
   const aiConfigs = settings.aiConfigs ?? []
 
   function openAddAiForm() {
-    setAiForm({ label: '', provider: 'claude', model: 'claude-haiku-4-5-20251001', apiKey: '', ollamaUrl: 'http://localhost:11434' })
+    setAiForm({ label: '', provider: 'claude', model: 'claude-haiku-5-5', apiKey: '', ollamaUrl: 'http://localhost:11434' })
     setShowAiKey(false)
   }
 
   function openEditAiForm(c: AIConfig) {
     setAiForm({ id: c.id, label: c.label, provider: c.provider, model: c.model, apiKey: c.apiKey ?? '', ollamaUrl: c.ollamaUrl ?? 'http://localhost:11434' })
     setShowAiKey(false)
+  }
+
+  /** Los modelos que de verdad puede usar esa clave, en vez de una lista fija que se queda vieja */
+  async function loadModels() {
+    if (!aiForm) return
+    const provider = aiForm.provider
+    setModelsState({ busy: true, error: '' })
+    try {
+      const list = await window.api.ai.listModels({ provider, apiKey: aiForm.apiKey, ollamaUrl: aiForm.ollamaUrl })
+      setModels({ for: provider, list })
+      if (list.length) setAiForm(f => f && f.provider === provider && !list.some(m => m.id === f.model) ? { ...f, model: list[0].id } : f)
+      setModelsState({ busy: false, error: list.length ? '' : 'No hay ningún modelo disponible.' })
+    } catch (e) {
+      setModelsState({ busy: false, error: e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'No se pudieron leer los modelos' })
+    }
   }
 
   async function saveAiConfig() {
@@ -529,6 +538,22 @@ ${account.type === 'microsoft'
         <h2 className="text-lg font-bold text-text-primary">Launcher</h2>
         <p className="text-sm text-text-muted mt-0.5 mb-5">Cómo se comporta el launcher al jugar y al arrancar.</p>
         <div className="divide-y divide-border/70 [&>*]:py-4 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+          <div className="flex items-center justify-between gap-4">
+            <span className="min-w-0">
+              <span className="block text-sm text-text-primary">Ahorrar memoria al minimizar</span>
+              <span className="block text-xs text-text-muted mt-0.5">Cierra la interfaz mientras no la ves y la abre al volver. El juego y las descargas siguen. Mientras tanto no llegan avisos de mensajes de Amigos; por eso, en automático no se hace si tienes sesión allí.</span>
+            </span>
+            <span className="flex gap-1 p-1 rounded-xl bg-bg-primary border border-border flex-shrink-0">
+              {([['auto', 'Automático'], ['always', 'Siempre'], ['never', 'Nunca']] as const).map(([k, l]) => (
+                <button key={k} onClick={async () => { await window.api.settings.set({ uiSleep: k }); setSettings({ uiSleep: k }) }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${(settings.uiSleep ?? 'auto') === k ? 'bg-accent text-white' : 'text-text-muted hover:text-text-primary'}`}>{l}</button>
+              ))}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-sm text-text-primary">Tutorial de lo básico</span>
+            <button onClick={startTutorial} className="px-3.5 py-1.5 rounded-lg border border-border text-sm text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors">Ver el tutorial</button>
+          </div>
           {[
             {
               key: 'closeOnLaunch' as const,
@@ -765,8 +790,17 @@ ${account.type === 'microsoft'
           )}
         </div>
 
+        <p className="text-sm font-semibold text-text-primary mb-1">Cuentas</p>
+        <p className="text-xs text-text-muted mb-3">Para chatear con la IA y analizar crashes con el plan que ya tienes.</p>
+        <AiAccounts onAddKey={openAddAiForm} />
+        <button onClick={() => useStore.getState().openAiChat(null)}
+          className="mt-3 mb-6 flex items-center gap-2 px-4 py-2 rounded-xl border border-accent/40 text-accent text-sm font-semibold hover:bg-accent/10 transition-colors">
+          <G n="chat" /> Abrir el chat
+        </button>
+
+        <p className="text-sm font-semibold text-text-primary mb-1">Claves de API</p>
         <p className="text-xs text-text-muted mb-3">
-          Configura varios proveedores. Al analizar un crash, elige cuál usar o define uno por defecto.
+          Se pagan aparte, por uso, en la web de cada proveedor. Ollama es gratis y funciona en tu equipo.
         </p>
 
         {/* List of configured AIs */}
@@ -843,7 +877,7 @@ ${account.type === 'microsoft'
                   onChange={e => {
                     const p = e.target.value as AIConfig['provider']
                     const defaults: Record<string, string> = {
-                      claude: 'claude-haiku-4-5-20251001', openai: 'gpt-4o-mini',
+                      claude: 'claude-haiku-5-5', openai: 'gpt-4o-mini',
                       gemini: 'gemini-2.5-flash', grok: 'grok-3-mini', ollama: 'llama3.2'
                     }
                     setAiForm(f => f && ({ ...f, provider: p, model: defaults[p] ?? '' }))
@@ -865,12 +899,16 @@ ${account.type === 'microsoft'
                 ) : (
                   <select value={aiForm.model} onChange={e => setAiForm(f => f && ({ ...f, model: e.target.value }))}
                     className="w-full h-11 bg-bg-primary border border-border rounded-xl px-3.5 text-sm text-text-primary focus:outline-none focus:border-accent">
-                    {aiForm.provider === 'claude' && <>
-                      <option value="claude-haiku-4-5-20251001">Haiku 4.5 — rápido</option>
-                      <option value="claude-sonnet-4-6">Sonnet 4.6 — equilibrado</option>
-                      <option value="claude-opus-4-7">Opus 4.7 — el más potente</option>
+                    {/* El guardado puede no estar en la lista (uno más viejo o más nuevo) */}
+                    <option value={aiForm.model}>{aiForm.model}</option>
+                    {models?.for === aiForm.provider && models.list.filter(m => m.id !== aiForm.model).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    {models?.for !== aiForm.provider && aiForm.provider === 'claude' && <>
+                      <option value="claude-haiku-5-5">Haiku 5.5 — rápido y barato</option>
+                      <option value="claude-sonnet-5-6">Sonnet 5.6 — equilibrado</option>
+                      <option value="claude-opus-5-6">Opus 5.6 — potente</option>
+                      <option value="claude-fable-5-2">Fable 5.2 — el más capaz</option>
                     </>}
-                    {aiForm.provider === 'openai' && <>
+                    {models?.for !== aiForm.provider && aiForm.provider === 'openai' && <>
                       <option value="gpt-4o-mini">GPT-4o mini — económico</option>
                       <option value="gpt-4o">GPT-4o — potente</option>
                       <option value="gpt-4.1">GPT-4.1 — nuevo</option>
@@ -878,14 +916,14 @@ ${account.type === 'microsoft'
                       <option value="o4-mini">o4-mini — razonamiento</option>
                       <option value="o3">o3 — razonamiento avanzado</option>
                     </>}
-                    {aiForm.provider === 'gemini' && <>
+                    {models?.for !== aiForm.provider && aiForm.provider === 'gemini' && <>
                       <option value="gemini-2.5-flash">Gemini 2.5 Flash — rápido</option>
                       <option value="gemini-2.5-pro">Gemini 2.5 Pro — potente</option>
                       <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
                       <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
                       <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
                     </>}
-                    {aiForm.provider === 'grok' && <>
+                    {models?.for !== aiForm.provider && aiForm.provider === 'grok' && <>
                       <option value="grok-3-mini">Grok 3 Mini — económico</option>
                       <option value="grok-3">Grok 3 — potente</option>
                       <option value="grok-2-1212">Grok 2</option>
@@ -894,6 +932,16 @@ ${account.type === 'microsoft'
                 )}
               </div>
             </div>
+
+            {(aiForm.provider === 'ollama' || aiForm.apiKey.trim()) && (
+              <div className="flex items-center gap-3 -mt-1">
+                <button onClick={loadModels} disabled={modelsState.busy} className="text-xs text-accent hover:underline disabled:opacity-60">
+                  {modelsState.busy ? 'Leyendo tus modelos…' : aiForm.provider === 'ollama' ? 'Usar uno de los que tengo bajados' : 'Ver los modelos que puede usar mi clave'}
+                </button>
+                {modelsState.error ? <span className="text-xs text-red-400">{modelsState.error}</span>
+                  : models?.for === aiForm.provider && <span className="text-xs text-green-400"><G n="check" /> {aiForm.provider === 'ollama' ? 'Listo' : 'La clave funciona'}</span>}
+              </div>
+            )}
 
             {aiForm.provider !== 'ollama' && (
               <div>

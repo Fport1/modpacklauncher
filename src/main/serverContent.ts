@@ -25,7 +25,7 @@ interface SiteData {
   fps?: Record<string, number>
 }
 
-const HEADERS = { 'User-Agent': 'ModpackLauncher/1.0.1 (franciscomanuelportoperez@gmail.com)' }
+const HEADERS = { 'User-Agent': 'ModpackLauncher/1.0' }
 /** Un mod no suele pasar de unas decenas de MB; por encima no merece la pena bajarlo solo para identificarlo. */
 const MAX_IDENTIFY_BYTES = 64 * 1024 * 1024
 

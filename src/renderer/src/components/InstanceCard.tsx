@@ -160,7 +160,7 @@ export default function InstanceCard({
       )}
       {instance.kind === 'horizon' && (
         <span className="absolute -top-2 left-4 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-orange-500 text-white shadow"
-          title="Minecraft 26.3 reescrito en Rust (Horizon). Los mods de Java no funcionan aquí.">
+          title="Minecraft reescrito en Rust (Horizon). Los mods de Java no funcionan aquí.">
           <G n="crab" /> Horizon
         </span>
       )}

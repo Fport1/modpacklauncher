@@ -3,7 +3,7 @@ import ExploreDetail, { type DetailTab } from '../explore/ExploreDetail'
 import { nav } from '../../nav'
 import { catLabel } from '../../lib/categoryNames'
 import {
-  DEFAULT_FILTERS, SOURCE_INFO, bestVersion, compatibility, resolveRefs, searchSource, sourceCategories, sourceVersions, sourcesFor,
+  DEFAULT_FILTERS, SOURCE_INFO, bestVersion, compatibility, resolveRefs, setStrictCompat, strictCompat, searchSource, sourceCategories, sourceVersions, sourcesFor,
   type ContentKind, type ProjectRef, type SearchContext, type SearchFilters, type SortKey, type SourceCategory, type SourceId,
   type SourceResult, type SourceVersion
 } from '../../lib/contentSources'
@@ -83,6 +83,7 @@ export default function ContentBrowser({ target, initialSource, initialDetail, i
   const [q, setQ] = useState('')
   const [filters, setFilters] = useState<SearchFilters>({ ...DEFAULT_FILTERS })
   const [hideInstalled, setHideInstalled] = useState(false)
+  const [strict, setStrict] = useState(strictCompat)
   const [categories, setCategories] = useState<SourceCategory[]>([])
   const [results, setResults] = useState<SourceResult[]>([])
   const [page, setPage] = useState(0)
@@ -189,6 +190,9 @@ export default function ContentBrowser({ target, initialSource, initialDetail, i
       const v = chosen ?? bestVersion(ctx, await sourceVersions(ref.source, ctx, ref.id), stableOnly)
       if (!v) throw new Error(`No hay ninguna versión de «${ref.title}» para descargar`)
       if (!v.url && !v.cf && v.externalUrl) { window.api.shell.openExternal(v.externalUrl); return }
+      if (!chosen && strict && target.minecraft && compatibility(ctx, v.platforms, v.gameVersions) !== 'yes') {
+        throw new Error(`«${ref.title}» no tiene ninguna versión 100% compatible con ${ctx.minecraft}. Ábrelo y mira sus versiones, o quita «Solo 100% compatibles».`)
+      }
       if (compatibility(ctx, v.platforms, v.gameVersions) === 'no' &&
         !confirm(`«${ref.title}» ${v.number} no parece compatible con Minecraft ${ctx.minecraft}${ctx.loader && ctx.kind === 'mod' ? ` (${ctx.loader})` : ''}. ¿Instalar igualmente?`)) return
       if (target.confirmInstall && !(await target.confirmInstall(ref, v))) return
@@ -220,7 +224,12 @@ export default function ContentBrowser({ target, initialSource, initialDetail, i
     } finally { setBusy(null) }
   }
 
-  const visible = hideInstalled ? results.filter((r) => !installed[`${r.source}:${r.id}`]) : results
+  const compatOf = (r: SourceResult): 'yes' | 'maybe' | 'no' => compatibility(ctx, r.platforms, r.gameVersions, r.pairs)
+  const visible = results.filter((r) => (!hideInstalled || !installed[`${r.source}:${r.id}`]) && (!strict || !target.minecraft || compatOf(r) === 'yes'))
+  // Si al esconder queda la lista corta no se podría bajar para cargar más: se piden solas
+  useEffect(() => {
+    if ((strict || hideInstalled) && !loading && more && results.length > 0 && visible.length < 8 && page < 6) void loadMore()
+  }, [strict, hideInstalled, loading, more, visible.length, page])
   const accent = SOURCE_INFO[source].color
   const catIcons = useMemo(() => new Map(categories.filter((c) => c.icon).map((c) => [c.id, c.icon!])), [categories])
   const catName = (c: SourceCategory): string => (source === 'modrinth' ? catLabel(c.label) : c.label)
@@ -308,8 +317,17 @@ export default function ContentBrowser({ target, initialSource, initialDetail, i
             <section className="space-y-2">
               {target.minecraft && (
                 <label className="flex items-center gap-2.5 text-sm text-text-secondary cursor-pointer">
-                  <input type="checkbox" checked={filters.onlyCompatible} onChange={(e) => setFilters((f) => ({ ...f, onlyCompatible: e.target.checked }))} className="w-4 h-4 accent-[#22c55e]" />
+                  <input type="checkbox" checked={filters.onlyCompatible} onChange={(e) => { setFilters((f) => ({ ...f, onlyCompatible: e.target.checked })); if (!e.target.checked) { setStrict(false); setStrictCompat(false) } }} className="w-4 h-4 accent-[#22c55e]" />
                   Solo compatibles ({target.minecraft}{target.kind === 'mod' || target.kind === 'plugin' ? ` · ${LOADER_NAMES[target.loader] ?? target.loader}` : ''})
+                </label>
+              )}
+              {target.minecraft && (
+                <label className="flex items-center gap-2.5 text-sm text-text-secondary cursor-pointer" title="Esconde lo que dice «Quizá compatible»: lo que es de otra versión parecida o no dice para cuál es">
+                  <input type="checkbox" checked={strict} onChange={(e) => {
+                    setStrict(e.target.checked); setStrictCompat(e.target.checked)
+                    if (e.target.checked) setFilters((f) => ({ ...f, onlyCompatible: true }))
+                  }} className="w-4 h-4 accent-[#22c55e]" />
+                  Solo 100% compatibles
                 </label>
               )}
               <label className="flex items-center gap-2.5 text-sm text-text-secondary cursor-pointer">
@@ -395,13 +413,13 @@ export default function ContentBrowser({ target, initialSource, initialDetail, i
               {error && <p className="text-center text-sm text-red-300 py-10">{error}</p>}
               {!loading && !error && visible.length === 0 && (
                 <p className="text-center text-sm text-text-muted py-14">
-                  Sin resultados{filters.onlyCompatible && target.minecraft ? ' compatibles — prueba a quitar «Solo compatibles»' : ''}
+                  Sin resultados{filters.onlyCompatible && target.minecraft ? (strict ? ' 100% compatibles — prueba a quitar «Solo 100% compatibles»' : ' compatibles — prueba a quitar «Solo compatibles»') : ''}
                 </p>
               )}
               {visible.map((r) => {
                 const key = `${r.source}:${r.id}`
                 const inst = installed[key]
-                const compat = compatibility(ctx, r.platforms, r.gameVersions)
+                const compat = compatOf(r)
                 const ref: ProjectRef = { source: r.source, id: r.id, title: r.title, icon: r.icon, summary: r.summary }
                 return (
                   <div key={key} onClick={() => openDetail(ref)}

@@ -3,7 +3,7 @@ import { marked } from 'marked'
 import ZoomableImage from '../ZoomableImage'
 import { dominantColor } from '../../lib/dominantColor'
 import {
-  SOURCE_INFO, compatibility, resolveRefs, sourceDetail, sourceVersions, versionChangelog,
+  SOURCE_INFO, compatibility, resolveRefs, setStrictCompat, strictCompat, sourceDetail, sourceVersions, versionChangelog,
   type ContentKind, type ProjectDetail, type ProjectRef, type SearchContext, type SourceId, type SourceVersion
 } from '../../lib/contentSources'
 import G from '../ui/Glyph'
@@ -128,6 +128,7 @@ export default function ExploreDetail(p: Props) {
   const [vLoader, setVLoader] = useState('')
   const [vChannel, setVChannel] = useState('')
   const [onlyCompat, setOnlyCompat] = useState(!!ctx?.minecraft)
+  const [strict, setStrict] = useState(() => !!ctx?.minecraft && strictCompat())
   const [openLog, setOpenLog] = useState<string | null>(null)
   const [logs, setLogs] = useState<Record<string, string>>({})
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -175,7 +176,8 @@ export default function ExploreDetail(p: Props) {
   const loaderOptions = useMemo(() => [...new Set((versions ?? []).flatMap((v) => v.platforms))], [versions])
   const filtered = (versions ?? []).filter((v) =>
     (!vMc || v.gameVersions.includes(vMc)) && (!vLoader || v.platforms.includes(vLoader)) && (!vChannel || v.channel === vChannel) &&
-    (!onlyCompat || !ctx || compatibility(vctx, v.platforms, v.gameVersions) !== 'no'))
+    (!onlyCompat || !ctx || compatibility(vctx, v.platforms, v.gameVersions) !== 'no') &&
+    (!strict || !ctx || compatibility(vctx, v.platforms, v.gameVersions) === 'yes'))
 
   function changeTab(t: DetailTab): void {
     setTab(t)
@@ -330,9 +332,15 @@ export default function ExploreDetail(p: Props) {
             <div className="p-6">
               <div className="flex items-center gap-2 flex-wrap mb-4">
                 {ctx?.minecraft && (
-                  <button onClick={() => setOnlyCompat((v) => !v)}
+                  <button onClick={() => { setOnlyCompat((v) => !v); if (onlyCompat) { setStrict(false); setStrictCompat(false) } }}
                     className={`px-3 py-2 rounded-xl text-sm font-semibold border transition-colors ${onlyCompat ? 'bg-green-500/15 border-green-500/40 text-green-300' : 'border-border text-text-secondary hover:text-text-primary'}`}>
                     {onlyCompat ? <><G n="check" /> </> : ''}Solo compatibles con {ctx.minecraft}{ctx.loader && ctx.loader !== 'vanilla' && kind !== 'datapack' ? ` · ${LOADER_NAMES[ctx.loader] ?? ctx.loader}` : ''}
+                  </button>
+                )}
+                {ctx?.minecraft && (
+                  <button onClick={() => { const on = !strict; setStrict(on); setStrictCompat(on); if (on) setOnlyCompat(true) }} title="Esconde las que dicen «Quizá»"
+                    className={`px-3 py-2 rounded-xl text-sm font-semibold border transition-colors ${strict ? 'bg-green-500/15 border-green-500/40 text-green-300' : 'border-border text-text-secondary hover:text-text-primary'}`}>
+                    {strict ? <><G n="check" /> </> : ''}Sin «Quizá»
                   </button>
                 )}
                 <select value={vMc} onChange={(e) => setVMc(e.target.value)} className="bg-bg-card border border-border rounded-xl px-3 py-2 text-sm text-text-secondary outline-none">
@@ -356,7 +364,7 @@ export default function ExploreDetail(p: Props) {
               {versions === null && <p className="text-center text-sm text-text-muted py-10">Cargando versiones…</p>}
               {versions && filtered.length === 0 && (
                 <p className="text-center text-sm text-text-muted py-10">
-                  Ninguna versión con esos filtros{onlyCompat && ctx ? ' — prueba a quitar «Solo compatibles»' : ''}
+                  Ninguna versión con esos filtros{onlyCompat && ctx ? (strict ? ' — prueba a quitar «Sin «Quizá»»' : ' — prueba a quitar «Solo compatibles»') : ''}
                 </p>
               )}
               <div className="space-y-2">

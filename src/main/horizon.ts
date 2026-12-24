@@ -8,14 +8,14 @@ import axios from 'axios'
 import type { MinecraftAccount } from '../shared/types'
 import { downloadFile } from './downloader'
 
-// Horizon: Minecraft Java 26.3 reescrito en Rust (https://github.com/horizon-rust/horizon,
-// licencia MIT). Aquí se usa nuestra propia versión, el fork Fport1/horizon, y mientras ese
+// Horizon: Minecraft Java reescrito en Rust (https://github.com/horizon-rust/horizon, licencia
+// LGPL-3.0; hasta la 0.2.97, MIT). Cada versión dice en research-lock.json qué Minecraft es. Aquí se usa nuestra propia versión, el fork Fport1/horizon, y mientras ese
 // fork no publique versiones, las oficiales.
 //
 // Cómo funciona (lo mismo que hace su launcher, launcher/src/backend.rs):
 //   1. Se baja el paquete del sistema (horizon-windows-x64.zip…) y se comprueba con SHA256SUMS.
 //   2. Se prepara una vez: horizon-prepare saca texturas, datos y sonidos de NUESTRA copia de
-//      Minecraft 26.3 (la carpeta compartida del launcher ya tiene versions/, libraries/ y
+//      Minecraft de esa versión (la carpeta compartida del launcher ya tiene versions/, libraries/ y
 //      assets/ como el oficial), con el jar de servidor de Mojang y Java 25.
 //   3. Se arranca horizon-client con --resources y la cuenta en un archivo de sesión que el
 //      juego lee y borra al momento. Cada instancia tiene su propia carpeta (HORIZON_HOME).
@@ -31,6 +31,10 @@ const ASSET: Record<string, string> = {
   'darwin-x64': 'horizon-macos-x64.zip',
   'win32-arm64': 'horizon-windows-arm64.zip',
 }
+
+/** En nuestro fork: «horizon-game-…» desde que Horizon dejó la 26.3. Los launchers viejos, que no
+ *  saben preparar otra versión, buscan el nombre corto y siguen con la última que entienden. */
+const forkAsset = (asset: string): string => asset.replace(/^horizon-/, 'horizon-game-')
 
 export function horizonSupported(): boolean {
   return !!ASSET[`${process.platform}-${process.arch}`]
@@ -51,7 +55,6 @@ export interface HorizonRelease {
 
 let cache: { at: number; list: HorizonRelease[] } | null = null
 
-/** Versiones del juego (no las de su launcher), las más nuevas primero. */
 /** Versiones del juego (no las de su launcher), las más nuevas primero. Con `repos`, solo de esos. */
 export async function horizonReleases(repos: string[] = HORIZON_REPOS): Promise<HorizonRelease[]> {
   const useCache = repos === HORIZON_REPOS
@@ -60,20 +63,23 @@ export async function horizonReleases(repos: string[] = HORIZON_REPOS): Promise<
   if (!asset) throw new Error('Horizon todavía no tiene versión para este sistema (hay para Windows, Linux x64 y Mac).')
   for (const repo of repos) {
     try {
-      const r = await axios.get(`https://api.github.com/repos/${repo}/releases?per_page=30`, {
+      const r = await axios.get(`https://api.github.com/repos/${repo}/releases?per_page=100`, {
         timeout: 15_000, headers: { Accept: 'application/vnd.github+json' },
       })
       const list: HorizonRelease[] = []
-      for (const rel of r.data as { tag_name: string; published_at: string; draft: boolean; assets: { name: string; browser_download_url: string; size: number }[] }[]) {
+      for (const rel of r.data as { tag_name: string; name?: string; published_at: string; draft: boolean; assets: { name: string; browser_download_url: string; size: number }[] }[]) {
         if (rel.draft || rel.tag_name.startsWith('launcher')) continue
-        const a = rel.assets.find((x) => x.name === asset)
+        const a = rel.assets.find((x) => x.name === forkAsset(asset)) ?? rel.assets.find((x) => x.name === asset)
         if (!a) continue
+        // «nightly» es siempre la misma etiqueta con otro contenido: se guarda con su fecha y commit
+        const dated = rel.tag_name === 'nightly' ? /(\d{4}-\d{2}-\d{2})\W+([0-9a-f]{7,})/.exec(rel.name ?? '') : null
         list.push({
-          tag: rel.tag_name, repo, published: rel.published_at, url: a.browser_download_url, size: a.size,
+          tag: dated ? `nightly-${dated[1]}-${dated[2]}` : rel.tag_name, repo, published: rel.published_at, url: a.browser_download_url, size: a.size,
           sumsUrl: rel.assets.find((x) => x.name === 'SHA256SUMS')?.browser_download_url,
         })
       }
       if (list.length) {
+        list.sort((x, y) => Date.parse(y.published) - Date.parse(x.published))
         if (useCache) cache = { at: Date.now(), list }
         return list
       }
@@ -239,7 +245,8 @@ export async function startHorizon(tag: string, gameDir: string, account: Minecr
   if (size?.width && size?.height) args.push('--width', String(size.width), '--height', String(size.height))
   return spawn(path.join(dir, exe('horizon-client')), args, {
     cwd: gameDir,
-    env: { ...process.env, HORIZON_HOME: gameDir },
+    // Sin avisos a su servidor (contador de jugadores, telemetría): aquí nadie los ha aceptado
+    env: { ...process.env, HORIZON_HOME: gameDir, HORIZON_TELEMETRY_URL: 'off' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: false,
   })

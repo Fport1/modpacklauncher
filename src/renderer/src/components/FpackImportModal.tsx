@@ -37,8 +37,8 @@ export default function FpackImportModal({ filePath, onClose, onInstalled }: Pro
   }
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60] p-4">
-      <div className="relative bg-bg-secondary border border-border rounded-2xl p-6 w-[440px] shadow-2xl">
+    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60] px-4 pt-14 pb-4">
+      <div className="relative bg-bg-secondary border border-border rounded-2xl w-[480px] max-w-full max-h-full flex flex-col shadow-2xl overflow-hidden">
         <button
           onClick={onClose}
           className="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors"
@@ -48,7 +48,7 @@ export default function FpackImportModal({ filePath, onClose, onInstalled }: Pro
           </svg>
         </button>
 
-        <div className="flex items-center gap-3 mb-5">
+        <div className="flex items-center gap-3 px-6 pt-6 pb-4 pr-14 flex-shrink-0">
           <div className="w-12 h-12 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-2xl flex-shrink-0">
             <G n="package" className="text-accent" />
           </div>
@@ -61,11 +61,12 @@ export default function FpackImportModal({ filePath, onClose, onInstalled }: Pro
         </div>
 
         {error && !manifest && (
-          <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-sm text-red-400 mb-4">{error}</div>
+          <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-sm text-red-400 mx-6 mb-6">{error}</div>
         )}
 
         {manifest && (
           <>
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-2">
             <div className="flex flex-wrap gap-2 mb-4">
               <span className="text-xs px-2 py-1 rounded-md bg-bg-hover text-text-secondary"><G n="pickaxe" /> {manifest.minecraft}</span>
               <span className="text-xs px-2 py-1 rounded-md bg-bg-hover text-text-secondary">
@@ -103,7 +104,8 @@ export default function FpackImportModal({ filePath, onClose, onInstalled }: Pro
               <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-sm text-red-400 mb-4">{error}</div>
             )}
 
-            <div className="flex gap-3">
+            </div>
+            <div className="flex gap-3 px-6 py-4 border-t border-border flex-shrink-0">
               <button onClick={onClose} disabled={installing} className="flex-1 py-2 border border-border text-text-secondary hover:text-text-primary rounded-lg text-sm transition-colors disabled:opacity-40">
                 Cancelar
               </button>

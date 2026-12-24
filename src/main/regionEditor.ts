@@ -2,9 +2,13 @@ import { app } from 'electron'
 import fs from 'fs-extra'
 import path from 'path'
 import crypto from 'crypto'
-import nbt from 'prismarine-nbt'
+import type nbtModule from 'prismarine-nbt'
+import type { NBT } from 'prismarine-nbt'
+import { lazyModule } from './lazyModule'
 import type { NbtDocument } from '../shared/types'
 import { nativeAvailable, nativeCall } from './native'
+
+const nbt = lazyModule<typeof nbtModule>('prismarine-nbt')
 
 // Archivos de región (.mca) en el launcher: la lista de chunks, el NBT de cada uno, guardarlo
 // y borrar chunks. Todo lo hace el programa en Rust (native/chunks.rs).
@@ -94,7 +98,7 @@ export async function regionWrite(local: string, index: number, doc: NbtDocument
   need()
   const o = opened.get(local) ?? { local, siblings: [] }
   await backupLocal(o)
-  const raw = nbt.writeUncompressed(doc.root as nbt.NBT, 'big')
+  const raw = nbt.writeUncompressed(doc.root as NBT, 'big')
   await nativeCall('region-write', { file: local, index, data: Buffer.from(raw).toString('base64'), compression })
   await pushRemote(o, false)
 }

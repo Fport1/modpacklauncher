@@ -7,9 +7,10 @@ import { installConsoleCapture, setLoggerWindow } from './logger'
 import { checkForUpdates } from './updater'
 import { closeAllPaneWindows } from './popout'
 import { nativeTitleBar } from './titleBar'
-import { registerSocialSession } from './socialSession'
+import { hasSocialSession, registerSocialSession } from './socialSession'
 import { registerSocialBridge } from './social'
 import { attachContextMenu } from './contextMenu'
+import { attachUiSleep, uiSleeping } from './uiSleep'
 import { attachRendererInbox, deliverToRenderer } from './rendererInbox'
 import { findLaunchArg, registerShortcutIpc, runInstanceShortcut } from './shortcuts'
 import { pendingBundledPack } from './bundledPack'
@@ -144,6 +145,10 @@ function createWindow(show = true): void {
 
   registerIpcHandlers(mainWindow)
   attachRendererInbox(mainWindow)
+  attachUiSleep(mainWindow, () => {
+    const mode = getSettings().uiSleep ?? 'auto'
+    return mode === 'always' || (mode === 'auto' && !hasSocialSession())
+  })
   if (!socialSessionRegistered) { registerSocialSession(); registerSocialBridge(); socialSessionRegistered = true }
   if (getSettings().devTools) mainWindow.webContents.openDevTools({ mode: 'detach' })
   setLoggerWindow(mainWindow)
@@ -152,6 +157,7 @@ function createWindow(show = true): void {
   // dejar la ventana en negro. Si vuelve a caerse enseguida no se insiste (evita un bucle).
   let lastGone = 0
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    if (uiSleeping()) return
     console.error(`[Ventana] La página se cayó: ${details.reason} (código ${details.exitCode})`)
     if (details.reason === 'clean-exit' || allowClose || !mainWindow || mainWindow.isDestroyed()) return
     const now = Date.now()
@@ -194,7 +200,8 @@ function createWindow(show = true): void {
   // preguntando si hay algo en marcha. Al salir de la app de otra forma
   // (actualizar, Cmd+Q) no se pregunta: ver before-quit.
   mainWindow.on('close', (e) => {
-    if (allowClose) return
+    // Dormida (minimizada, sin nada a medias) no hay a quién preguntar
+    if (allowClose || uiSleeping()) return
     e.preventDefault()
     mainWindow?.webContents.send('app:request-close')
   })

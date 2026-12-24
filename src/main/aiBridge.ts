@@ -332,6 +332,35 @@ async function listContent(inst: Instance, kind: Kind, world?: string): Promise<
   }
 }
 
+// ── Llamadas desde el propio launcher ────────────────────────────────────────
+
+let own: { port: number; token: string } | null = null
+
+/** Lo mismo que hace una IA por el puente, desde dentro (el chat). Lanza el error si lo hay. */
+export function bridgeCall(route: string, body: unknown, timeoutMs = 30_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!own) return reject(new Error('El puente de la IA no está listo'))
+    const data = Buffer.from(JSON.stringify(body ?? {}))
+    const req = http.request({
+      host: '127.0.0.1', port: own.port, path: route, method: 'POST', timeout: timeoutMs,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: `Bearer ${own.token}` },
+    }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (c: Buffer) => chunks.push(c))
+      res.on('end', () => {
+        try {
+          const r = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          if ((res.statusCode ?? 500) >= 400) reject(new Error(r?.error ?? `Error ${res.statusCode}`))
+          else resolve(r)
+        } catch (e) { reject(e as Error) }
+      })
+    })
+    req.on('timeout', () => req.destroy(new Error('Tardó demasiado')))
+    req.on('error', reject)
+    req.end(data)
+  })
+}
+
 // ── Servidor ────────────────────────────────────────────────────────────────
 
 export function startAiBridge(launch: LaunchFn): void {
@@ -788,6 +817,7 @@ export function startAiBridge(launch: LaunchFn): void {
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address()
     if (addr && typeof addr === 'object') {
+      own = { port: addr.port, token }
       fs.outputJsonSync(BRIDGE_FILE(), { port: addr.port, token, pid: process.pid, version: app.getVersion() })
     }
   })

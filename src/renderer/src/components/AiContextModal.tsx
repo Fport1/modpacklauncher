@@ -85,6 +85,15 @@ export default function AiContextModal({ instance, onClose }: { instance: Instan
           </div>
 
           <div>
+            <button onClick={() => { onClose(); useStore.getState().openAiChat(instance.id) }}
+              className="w-full flex items-center gap-3.5 p-4 mb-4 rounded-2xl bg-accent/10 border border-accent/40 hover:bg-accent/15 text-left transition-colors">
+              <span className="w-10 h-10 rounded-xl bg-accent/20 text-accent flex items-center justify-center flex-shrink-0"><G n="chat" size={20} /></span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-sm font-bold text-text-primary">Chatear aquí mismo</span>
+                <span className="block text-xs text-text-muted">Con tu cuenta de ChatGPT o una clave de API. Mira lo que haga falta y te propone los cambios.</span>
+              </span>
+              <G n="chevronRight" className="text-text-muted" />
+            </button>
             <p className="text-[11px] font-bold uppercase tracking-widest text-text-muted mb-2">Abrir la IA ya conectada al launcher</p>
             <AiToolPicker onError={setError}
               beforeOpen={async () => { if (!status?.exists) setStatus(await window.api.aiContext.prepare(instance.id)) }}

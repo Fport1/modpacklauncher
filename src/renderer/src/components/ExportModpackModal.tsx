@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useStore } from '../store'
-import type { Instance } from '../../../shared/types'
+import type { Instance, OpDetail } from '../../../shared/types'
 import FpackSaveModal from './FpackSaveModal'
 import QRDisplay from './QRDisplay'
 import ExportProtection, { EMPTY_PROTECTION, protectionProblem, toProtection, type ProtectionDraft } from './export/ExportProtection'
@@ -47,6 +47,16 @@ function formatSize(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** «120 MB de 507.8 MB · 4.2 MB/s · quedan 1 min 32 s» */
+function transferText(d: OpDetail): string {
+  const s = d.eta ?? 0
+  return [
+    `${formatSize(d.bytes) || '0 MB'} de ${formatSize(d.totalBytes)}`,
+    d.speed ? `${formatSize(d.speed)}/s` : '',
+    d.eta ? `quedan ${s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}` : '',
+  ].filter(Boolean).join(' · ')
 }
 
 function FileIcon() {
@@ -201,6 +211,9 @@ function TreeNode({
 /* ─── Main modal ─────────────────────────────────────────────── */
 export default function ExportModpackModal({ instance, onClose }: Props) {
   const settings = useStore(s => s.settings)
+  const minimized = useStore(s => !!s.exportSession?.minimized)
+  const waiting = useStore(s => s.exportSession?.waiting)
+  const patchExport = useStore(s => s.patchExport)
 
   // Metadata form
   const [name, setName] = useState(instance.name)
@@ -241,7 +254,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   // Export state
   const [accessKey, setAccessKey] = useState('')
   const [showKey, setShowKey] = useState(false)
-  const [progress, setProgress] = useState<{ message: string; current: number; total: number } | null>(null)
+  const [progress, setProgress] = useState<{ message: string; current: number; total: number; detail?: OpDetail } | null>(null)
+  const [cancelling, setCancelling] = useState(false)
   const [resultUrl, setResultUrl] = useState('')
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
@@ -252,6 +266,25 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
   useEffect(() => { window.api.github.status().then(s => setGhConnected(s.connected)).catch(() => {}) }, [])
   const hasToken = !!settings.githubToken || ghConnected
   const isExporting = !!progress
+  const step = progress ? Math.floor(progress.current) : 0
+  const pct = progress ? Math.min(100, Math.round((progress.current / 7) * 100)) : 0
+
+  useEffect(() => { patchExport({ busy: isExporting }) }, [isExporting])
+
+  // La tarjeta de abajo a la derecha de esta exportación
+  const opOf = (): string | undefined => [...useStore.getState().operations.values()].filter(o => o.type === 'export-modpack').pop()?.id
+
+  // Al ver el resultado aquí, su tarjeta ya no hace falta
+  useEffect(() => {
+    if (minimized || isExporting || (!resultUrl && !error)) return
+    const id = opOf()
+    if (id) useStore.getState().removeOperation(id)
+  }, [minimized, isExporting, resultUrl, error])
+
+  function cancelExport(): void {
+    setCancelling(true)
+    window.api.cancel(opOf()).catch(() => setCancelling(false))
+  }
 
   const EXPORT_STEPS = [
     'Leyendo archivos',
@@ -461,9 +494,19 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
       }
       window.api.modpacks.exportConfigSave(instance.id, config).catch(() => {})
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Error al exportar')
+      const msg = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Error al exportar'
+      const cancelled = msg.includes('EXPORT_CANCELLED')
+      if (cancelled && useStore.getState().exportSession?.minimized) {
+        // Cancelada desde la tarjeta: no hay nada que enseñar
+        const id = opOf()
+        if (id) useStore.getState().removeOperation(id)
+        onClose()
+        return
+      }
+      setError(cancelled ? 'Exportación cancelada.' : msg)
       setProgress(null)
     } finally {
+      setCancelling(false)
       unsubRef.current?.()
     }
   }
@@ -478,8 +521,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
 
   return (
     <>
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <div className="bg-bg-secondary border border-border rounded-2xl w-[720px] max-h-[92vh] flex flex-col shadow-2xl">
+    <div className={`fixed inset-0 bg-black/70 backdrop-blur-sm items-center justify-center z-50 px-4 pt-14 pb-4 ${minimized ? 'hidden' : 'flex'}`}>
+      <div className="bg-bg-secondary border border-border rounded-2xl w-[720px] max-w-full max-h-full flex flex-col shadow-2xl">
 
         {/* Header */}
         <div className="flex items-center justify-between p-5 pb-4 flex-shrink-0">
@@ -487,17 +530,22 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
             <h2 className="text-lg font-bold text-text-primary">Exportar Modpack</h2>
             <p className="text-xs text-text-muted mt-0.5">{instance.name} · MC {instance.minecraft}</p>
           </div>
-          <button onClick={onClose} disabled={isExporting}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-40">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
+          <button onClick={() => isExporting ? patchExport({ minimized: true }) : onClose()} title={isExporting ? 'Seguir en segundo plano' : 'Cerrar'}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors">
+            <G n={isExporting ? 'minus' : 'x'} size={16} />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto min-h-0 px-5 pb-5 space-y-4">
 
-          {remembered && !resultUrl && (
+          {isExporting && waiting && (
+            <p className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 text-xs text-amber-200">
+              <G n="hourglass" />
+              <span>{`Se exporta un modpack cada vez: cuando termine este podrás exportar «${waiting}».`}</span>
+            </p>
+          )}
+
+          {remembered && !resultUrl && !isExporting && (
             <div className="flex items-center gap-2 bg-accent/10 border border-accent/30 rounded-xl px-3 py-2 text-xs text-text-secondary">
               <G n="check" className="text-accent" />
               Con lo mismo que la última vez que exportaste esta instancia. Solo cambia la versión y el changelog.
@@ -565,8 +613,8 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
               <div className="bg-bg-primary border border-border rounded-xl overflow-hidden">
                 {EXPORT_STEPS.map((label, i) => {
                   const stepIndex = i // step i maps to progress.current === i (active) or < i (pending) or > i (done)
-                  const isDone = progress.current > stepIndex
-                  const isActive = progress.current === stepIndex
+                  const isDone = step > stepIndex
+                  const isActive = step === stepIndex
                   return (
                     <div key={i} className={`flex items-center gap-3 px-4 py-2.5 ${i < EXPORT_STEPS.length - 1 ? 'border-b border-border/40' : ''} ${isActive ? 'bg-accent/5' : ''}`}>
                       {/* Status icon */}
@@ -591,6 +639,14 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
                         {isActive && progress.message && (
                           <p className="text-[10px] text-accent truncate mt-0.5">{progress.message}</p>
                         )}
+                        {isActive && progress.detail?.bytes != null && !!progress.detail.totalBytes && (
+                          <div className="mt-1.5 mr-3">
+                            <div className="h-1 bg-bg-hover rounded-full overflow-hidden">
+                              <div className="h-full bg-accent rounded-full transition-all duration-500" style={{ width: `${(progress.detail.bytes / progress.detail.totalBytes) * 100}%` }} />
+                            </div>
+                            <p className="text-[10px] text-text-muted mt-1 tabular-nums">{transferText(progress.detail)}</p>
+                          </div>
+                        )}
                       </div>
                       {/* Step number */}
                       <span className="text-[10px] text-text-muted flex-shrink-0">{i + 1}/{EXPORT_STEPS.length}</span>
@@ -602,10 +658,10 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
               <div className="flex items-center gap-3">
                 <div className="flex-1 h-1.5 bg-bg-hover rounded-full overflow-hidden">
                   <div className="h-full bg-accent rounded-full transition-all duration-500"
-                    style={{ width: `${Math.round((progress.current / EXPORT_STEPS.length) * 100)}%` }} />
+                    style={{ width: `${pct}%` }} />
                 </div>
                 <span className="text-[11px] text-text-muted flex-shrink-0 w-8 text-right">
-                  {Math.round((progress.current / EXPORT_STEPS.length) * 100)}%
+                  {pct}%
                 </span>
               </div>
             </div>
@@ -815,6 +871,18 @@ export default function ExportModpackModal({ instance, onClose }: Props) {
         </div>
 
         {/* Footer */}
+        {isExporting && (
+          <div className="flex gap-3 p-5 pt-3 border-t border-border/30 flex-shrink-0">
+            <button onClick={cancelExport} disabled={cancelling}
+              className="flex-1 py-2 border border-border text-text-secondary hover:text-red-400 hover:border-red-500/40 disabled:opacity-50 rounded-lg text-sm transition-colors">
+              {cancelling ? 'Cancelando...' : 'Cancelar exportación'}
+            </button>
+            <button onClick={() => patchExport({ minimized: true })}
+              className="flex-1 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg text-sm font-medium transition-colors">
+              Seguir en segundo plano
+            </button>
+          </div>
+        )}
         {!isExporting && (
           <div className="flex gap-3 p-5 pt-3 border-t border-border/30 flex-shrink-0">
             <button onClick={onClose}

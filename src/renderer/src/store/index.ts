@@ -9,6 +9,8 @@ interface UpdateInfo {
   files: { win32?: string; darwin?: string; linux?: string }
 }
 
+export interface AiChatSeed { text: string; attachment?: { name: string; text: string } }
+
 interface AppState {
   instances: Instance[]
   accounts: MinecraftAccount[]
@@ -24,6 +26,10 @@ interface AppState {
   openDetailInstanceId: string | null
   sidebarCompact: boolean
   pendingFpackFile: string | null
+  /** Chat con la IA: sigue vivo aunque se oculte. seed: con qué empieza (un crash, por ejemplo) */
+  aiChat: { key: number; open: boolean; instanceId: string | null; seed?: AiChatSeed; hiddenAt?: number } | null
+  /** Exportación abierta (vive en App para seguir aunque se cambie de página) */
+  exportSession: { key: number; instance: Instance; minimized: boolean; busy: boolean; waiting?: string } | null
   /** Enlace modpacklauncher://install que espera a abrirse en Modpacks */
   pendingModpackUrl: { url: string; shortcut: boolean } | null
   /** Chats de fport1social con mensajes sin leer (para el aviso del menú). */
@@ -62,6 +68,11 @@ interface AppState {
   setOpenDetailInstanceId: (id: string | null) => void
   setSidebarCompact: (compact: boolean) => void
   setPendingFpackFile: (path: string | null) => void
+  openAiChat: (instanceId: string | null, seed?: AiChatSeed, fresh?: boolean) => void
+  hideAiChat: () => void
+  openExport: (instance: Instance) => void
+  patchExport: (patch: Partial<{ minimized: boolean; busy: boolean; waiting: string }>) => void
+  closeExport: () => void
   setPendingModpackUrl: (req: { url: string; shortcut: boolean } | null) => void
 
   friends: Friend[]
@@ -85,6 +96,8 @@ export const useStore = create<AppState>((set) => ({
   openDetailInstanceId: null,
   sidebarCompact: localStorage.getItem('ml-sidebar-compact') === 'true',
   pendingFpackFile: null,
+  exportSession: null,
+  aiChat: null,
   pendingModpackUrl: null,
   chatUnread: 0,
   activeChatCid: null,
@@ -138,7 +151,11 @@ export const useStore = create<AppState>((set) => ({
     }
     const next = new Map(s.operations)
     next.set(update.id, merged)
-    if (merged.status === 'done') {
+    // Una exportación que terminó en segundo plano se queda hasta que se mire: lleva el enlace
+    const keep = merged.type === 'export-modpack' && !!s.exportSession?.minimized
+    if (keep) {
+      /* la quita el usuario o al abrir el resultado */
+    } else if (merged.status === 'done') {
       setTimeout(() => useStore.getState().removeOperation(update.id), merged.warning ? 20_000 : 3000)
     } else if (merged.status === 'error' && existing?.status !== 'error') {
       // Los errores (un juego que crashea al arrancar…) también se van solos, con tiempo para
@@ -173,6 +190,21 @@ export const useStore = create<AppState>((set) => ({
     }),
   setOpenDetailInstanceId: (id) => set({ openDetailInstanceId: id }),
   setPendingFpackFile: (path) => set({ pendingFpackFile: path }),
+  // La misma instancia y sin nada nuevo que preguntar: se vuelve a la conversación que había
+  openAiChat: (instanceId, seed, fresh) => set((s) => {
+    const cur = s.aiChat
+    if (cur && cur.instanceId === instanceId && !seed && !fresh) return { aiChat: { ...cur, open: true } }
+    return { aiChat: { key: (cur?.key ?? 0) + 1, open: true, instanceId, seed } }
+  }),
+  hideAiChat: () => set((s) => (s.aiChat ? { aiChat: { ...s.aiChat, open: false, hiddenAt: Date.now() } } : {})),
+  openExport: (instance) => set((s) => {
+    const cur = s.exportSession
+    // Se exporta de uno en uno: si hay otra en marcha se enseña esa y se dice por qué
+    if (cur?.busy) return { exportSession: { ...cur, minimized: false, waiting: cur.instance.id === instance.id ? undefined : instance.name } }
+    return { exportSession: { key: (cur?.key ?? 0) + 1, instance, minimized: false, busy: false } }
+  }),
+  patchExport: (patch) => set((s) => (s.exportSession ? { exportSession: { ...s.exportSession, ...patch } } : {})),
+  closeExport: () => set({ exportSession: null }),
   setPendingModpackUrl: (req) => set({ pendingModpackUrl: req }),
   setChatUnread: (n) => set({ chatUnread: n }),
   setActiveChatCid: (cid) => set({ activeChatCid: cid }),

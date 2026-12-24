@@ -62,6 +62,12 @@ export interface HostState {
 }
 
 const hostStore = createStore<HostState>({ phase: 'idle', log: [] })
+// Con una ayuda en marcha (dada o recibida) la interfaz no se puede cerrar al minimizar
+const alive = (): void => {
+  window.__ayudaActiva = !['idle', 'ended'].includes(hostStore.get().phase) || !['idle', 'error'].includes(helperStore.get().phase)
+}
+hostStore.subscribe(alive)
+queueMicrotask(() => helperStore.subscribe(alive))
 export const useAssistHost = (): HostState => useSyncExternalStore(hostStore.subscribe, hostStore.get)
 
 let hostPc: RTCPeerConnection | null = null
@@ -79,6 +85,7 @@ const OP_TEXT: Record<string, string> = {
 
 export async function startHosting(instanceId: string): Promise<void> {
   if (hostStore.get().phase !== 'idle' && hostStore.get().phase !== 'ended') throw new Error('Ya hay una sesión de ayuda abierta')
+  window.dispatchEvent(new Event('ml:ayuda'))
   hostStore.set({ phase: 'starting', log: [], message: undefined, helperName: undefined })
   try {
     const me = await whoAmI()

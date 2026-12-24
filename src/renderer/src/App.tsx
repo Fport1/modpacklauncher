@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { nav } from './nav'
 import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -7,34 +7,76 @@ import Sidebar from './components/Sidebar'
 import OperationsPanel from './components/OperationsPanel'
 import UpdateModal from './components/UpdateModal'
 import HomePage from './pages/HomePage'
-import InstancesPage from './pages/InstancesPage'
-import ModpacksPage from './pages/ModpacksPage'
-import SettingsPage from './pages/SettingsPage'
-import SkinsPage from './pages/SkinsPage'
-import SkinEditorPage from './pages/SkinEditorPage'
-import StatusPage from './pages/StatusPage'
-import DiscoverPage from './pages/DiscoverPage'
-import AdminPage from './pages/AdminPage'
-import ModelStudioPage from './pages/ModelStudioPage'
-import ModelsPage from './pages/ModelsPage'
-import FriendsPage from './pages/FriendsPage'
-import ConsolePage from './pages/ConsolePage'
-import MacToolsPage from './pages/MacToolsPage'
-import FtpPage from './pages/FtpPage'
-import BedrockPage from './pages/BedrockPage'
-import AssistHostPanel from './components/assist/AssistHostPanel'
 import { useStore } from './store'
-import ChatNotifier from './components/chat/ChatNotifier'
 import AiAgentHost from './components/AiAgentHost'
+import Onboarding from './components/Onboarding'
 import LaunchRequests from './components/LaunchRequests'
 import { setAutoTranslate } from './i18n/autoTranslate'
 import G from './components/ui/Glyph'
+import { installCanSleep } from './lib/canSleep'
+
+// Cada página se carga al abrirla. Juntas son varios megas (los visores 3D, el chat, los
+// editores) que estaban en memoria aunque no se entrara nunca en ellas.
+const InstancesPage = lazy(() => import('./pages/InstancesPage'))
+const AssistHostPanel = lazy(() => import('./components/assist/AssistHostPanel'))
+const ModpacksPage = lazy(() => import('./pages/ModpacksPage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const SkinsPage = lazy(() => import('./pages/SkinsPage'))
+const SkinEditorPage = lazy(() => import('./pages/SkinEditorPage'))
+const StatusPage = lazy(() => import('./pages/StatusPage'))
+const DiscoverPage = lazy(() => import('./pages/DiscoverPage'))
+const AdminPage = lazy(() => import('./pages/AdminPage'))
+const ModelStudioPage = lazy(() => import('./pages/ModelStudioPage'))
+const ModelsPage = lazy(() => import('./pages/ModelsPage'))
+const FriendsPage = lazy(() => import('./pages/FriendsPage'))
+const ConsolePage = lazy(() => import('./pages/ConsolePage'))
+const MacToolsPage = lazy(() => import('./pages/MacToolsPage'))
+const FtpPage = lazy(() => import('./pages/FtpPage'))
+const BedrockPage = lazy(() => import('./pages/BedrockPage'))
+const ExportModpackModal = lazy(() => import('./components/ExportModpackModal'))
+const ChatNotifier = lazy(() => import('./components/chat/ChatNotifier'))
+const AiChatHost = lazy(() => import('./components/ai/AiChatHost'))
 
 /** Un fallo al pintar una página solo se lleva esa página: la barra lateral sigue y al cambiar de página se reintenta. */
 function PageBoundary({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const navigate = useNavigate()
   return <ErrorBoundary key={location.pathname} scope="page" onHome={() => navigate('/home')}>{children}</ErrorBoundary>
+}
+
+/** El cuadro de exportar, fuera de las páginas: se puede minimizar y seguir usando el launcher */
+function ExportHost() {
+  const session = useStore((s) => s.exportSession)
+  if (!session) return null
+  return <Suspense fallback={null}><ExportModpackModal key={session.key} instance={session.instance} onClose={() => useStore.getState().closeExport()} /></Suspense>
+}
+
+/** Avisos de mensajes: solo si hay sesión de fport1social (carga Firebase, que pesa) */
+function SocialHost() {
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    window.api.socialSession.has().then((v) => { if (v) setOn(true) }).catch(() => {})
+    const signedIn = (): void => setOn(true)
+    window.addEventListener('ml:social', signedIn)
+    return () => window.removeEventListener('ml:social', signedIn)
+  }, [])
+  return on ? <Suspense fallback={null}><ChatNotifier /></Suspense> : null
+}
+
+/** La tarjeta de «Pedir ayuda»: se carga cuando se pide */
+function AssistHost() {
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    const show = (): void => setOn(true)
+    window.addEventListener('ml:ayuda', show)
+    return () => window.removeEventListener('ml:ayuda', show)
+  }, [])
+  return on ? <Suspense fallback={null}><AssistHostPanel /></Suspense> : null
+}
+
+function AiHost() {
+  const used = useStore((s) => !!s.aiChat)
+  return used ? <Suspense fallback={null}><AiChatHost /></Suspense> : null
 }
 
 export function MouseNavHandler() {
@@ -154,6 +196,7 @@ export default function App() {
   // Idioma: los textos escritos en los componentes se traducen al pintarse
   const language = useStore((st) => st.settings?.language ?? 'es')
   useEffect(() => { setAutoTranslate(language) }, [language])
+  useEffect(() => installCanSleep(), [])
 
   // Un clic en una zona que no se puede seleccionar (fondo, huecos) quita la selección de
   // texto. Chromium no lo hace solo cuando el fondo es select-none, y el texto se quedaba
@@ -184,7 +227,10 @@ export default function App() {
       settingsRef.current = settings
       setFriends(friendsList)
 
-      if (settings.checkUpdatesOnStart && settings.updateManifestUrl) {
+      // Al volver de minimizado la interfaz se abre otra vez: no se pregunta de nuevo a cada rato
+      const checkedAt = Number(sessionStorage.getItem('ml-updates-at') ?? 0)
+      if (settings.checkUpdatesOnStart && settings.updateManifestUrl && Date.now() - checkedAt > HOURLY_CHECK) {
+        sessionStorage.setItem('ml-updates-at', String(Date.now()))
         try {
           const result = await window.api.updater.check()
           if (result.hasUpdate && result.manifest) {
@@ -332,15 +378,18 @@ export default function App() {
   return (
     <HashRouter>
       <LaunchRequests />
-      <ChatNotifier />
+      <SocialHost />
       <AiAgentHost />
+      <AiHost />
       <MouseNavHandler />
       <div className="flex flex-col h-screen overflow-hidden">
         <TitleBar />
+        <Onboarding />
         <div className="flex flex-1 overflow-hidden">
           <Sidebar />
           <main className="flex-1 overflow-y-auto bg-bg-primary">
             <PageBoundary>
+            <Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<Navigate to="/home" replace />} />
               <Route path="/home" element={<HomePage />} />
@@ -361,9 +410,11 @@ export default function App() {
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/studio" element={<ModelStudioPage />} />
             </Routes>
+            </Suspense>
             </PageBoundary>
           </main>
         </div>
+        <ExportHost />
         <OperationsPanel />
         <UpdateModal />
         {expiryNotices.length > 0 && (
@@ -377,7 +428,7 @@ export default function App() {
             ))}
           </div>
         )}
-        <AssistHostPanel />
+        <AssistHost />
       </div>
       {closeConfirm && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[500]">

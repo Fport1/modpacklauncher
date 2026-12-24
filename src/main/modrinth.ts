@@ -52,7 +52,7 @@ const UPDATE_TTL = 30 * 60 * 1000
 const updateCache = new Map<string, { at: number; data: Record<string, { id: string; project_id: string }> }>()
 
 const BASE = 'https://api.modrinth.com/v2'
-const HEADERS = { 'User-Agent': 'ModpackLauncher/1.0.1 (franciscomanuelportoperez@gmail.com)' }
+const HEADERS = { 'User-Agent': 'ModpackLauncher/1.0' }
 
 export interface ModrinthHit {
   project_id: string

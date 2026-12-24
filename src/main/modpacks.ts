@@ -4,12 +4,13 @@ import path from 'path'
 import crypto from 'crypto'
 import os from 'os'
 import AdmZip from 'adm-zip'
-import type { ModpackManifest, ModpackProtection, PackFile, Modloader, PublishedModpack } from '../shared/types'
+import type { ModpackManifest, ModpackProtection, OpDetail, PackFile, Modloader, PublishedModpack } from '../shared/types'
 import { APP_VERSION } from '../shared/types'
 import { getInstanceGameDir, resolveInstanceDir, updateInstance, loadInstances } from './instances'
 import { downloadFile, fileMatchesHash, fileExists } from './downloader'
 import type { ProgressCallback } from './downloader'
 import { checkCancel } from './cancelToken'
+import { uploadReleaseAsset } from './githubUpload'
 import { safeJoin, trySafeJoin } from './paths'
 import { checkProtectedInstall, decryptPackZip, encryptPackZip, isProtected, protectInstance, setVaultRestorer } from './protection'
 import { nativeAvailable, nativeZipCreate, nativeZipExtract } from './native'
@@ -661,7 +662,7 @@ interface FileEntry {
   sha256: string
 }
 
-type ExportProgress = (message: string, current: number, total: number) => void
+type ExportProgress = (message: string, current: number, total: number, detail?: OpDetail) => void
 
 async function collectFilesFromPaths(
   gameDir: string,
@@ -765,23 +766,6 @@ async function createGhRelease(owner: string, repo: string, version: string, cha
 }
 
 
-async function uploadAssetBuffer(releaseId: number, assetName: string, buf: Buffer, owner: string, repo: string, token: string): Promise<void> {
-  try {
-    await axios.post(
-      `https://uploads.github.com/repos/${owner}/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`,
-      buf,
-      {
-        headers: { Authorization: `token ${token}`, 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length },
-        maxBodyLength: Infinity,
-        timeout: 600_000
-      }
-    )
-  } catch (e: unknown) {
-    const data = (e as { response?: { data?: unknown } }).response?.data
-    throw new Error(`Upload failed [${assetName}]: ${JSON.stringify(data)}`)
-  }
-}
-
 async function upsertRepoFile(owner: string, repo: string, filePath: string, content: string | Buffer, token: string, message: string): Promise<void> {
   let sha: string | undefined
   try {
@@ -806,7 +790,8 @@ export async function exportModpack(params: ExportParams, onProgress: ExportProg
   onProgress('Analizando archivos...', 0, EXPORT_TOTAL_STEPS)
   const gameDir = await getInstanceGameDir(instanceId)
   const collected = await collectFilesFromPaths(gameDir, selectedPaths, (count, lastName) => {
-    onProgress(`Analizando... (${count.toLocaleString()} encontrados: ${lastName})`, 0, EXPORT_TOTAL_STEPS)
+    if (count % 25 === 1) checkCancel()
+    onProgress(`Analizando archivos... (${count.toLocaleString()} encontrados)`, 0, EXPORT_TOTAL_STEPS, { file: lastName })
   })
   // Ajustes, controles y servidores nunca van tal cual (pisarían los del jugador
   // en cada actualización): van a fport1-defaults/ como valores iniciales.
@@ -835,13 +820,19 @@ export async function exportModpack(params: ExportParams, onProgress: ExportProg
   const sizeMB = (files.reduce((s, f) => s + (f.buf ? f.buf.length : fs.statSync(f.localPath).size ?? 0), 0) / 1024 / 1024).toFixed(1)
   onProgress(`Empaquetando ${files.length.toLocaleString()} archivos (~${sizeMB} MB)...`, 1, EXPORT_TOTAL_STEPS)
   const packFiles: PackFile[] = files.map((f) => ({ path: f.relativePath, sha256: f.sha256, url: '' }))
-  const plainZip = await buildPackZip(files, (i) => onProgress(`Empaquetando ${i + 1}/${files.length}: ${path.basename(files[Math.min(i, files.length - 1)].relativePath)}`, 1, EXPORT_TOTAL_STEPS))
+  const plainZip = await buildPackZip(files, (i) => {
+    checkCancel()
+    const n = Math.min(i + 1, files.length)
+    onProgress(`Empaquetando ${n}/${files.length}`, 1 + n / files.length * 0.99, EXPORT_TOTAL_STEPS, { file: path.basename(files[n - 1].relativePath), filesDone: n, filesTotal: files.length })
+  })
+  checkCancel()
   // Modpack protegido: el zip se sube cifrado; la llave va en el manifiesto (que a su vez
   // se cifra si hay clave de acceso), así que bajar files.zip a mano no da los mods
   const sealedZip = params.protection ? encryptPackZip(plainZip) : null
   const zipBuffer = sealedZip ? sealedZip.data : plainZip
 
   // Step 2 — GitHub auth
+  checkCancel()
   onProgress('Conectando con GitHub...', 2, EXPORT_TOTAL_STEPS)
   const user = await ghRequest<{ login: string }>('GET', 'https://api.github.com/user', githubToken)
   const owner = user.login
@@ -864,7 +855,19 @@ export async function exportModpack(params: ExportParams, onProgress: ExportProg
   // Step 5 — upload zip
   const zipMB = (zipBuffer.length / 1024 / 1024).toFixed(1)
   onProgress(`Subiendo ZIP (${zipMB} MB)...`, 5, EXPORT_TOTAL_STEPS)
-  await uploadAssetBuffer(release.id, 'files.zip', zipBuffer, owner, repoName, githubToken)
+  try {
+    await uploadReleaseAsset({
+      owner, repo: repoName, releaseId: release.id, name: 'files.zip', data: zipBuffer, token: githubToken,
+      onProgress: (f, detail) => onProgress(f >= 1 ? 'ZIP enviado, esperando a GitHub...' : `Subiendo ZIP (${zipMB} MB)...`, 5 + f * 0.99, EXPORT_TOTAL_STEPS, detail),
+      onNote: (msg) => onProgress(msg, 5, EXPORT_TOTAL_STEPS),
+    })
+    checkCancel()
+  } catch (e) {
+    // Una versión sin su ZIP no sirve, y dejaría ese número gastado para el siguiente intento
+    await ghRequest('DELETE', `https://api.github.com/repos/${owner}/${repoName}/releases/${release.id}`, githubToken).catch(() => {})
+    await ghRequest('DELETE', `https://api.github.com/repos/${owner}/${repoName}/git/refs/tags/v${version}`, githubToken).catch(() => {})
+    throw e
+  }
 
   // Step 6 — manifest + thumbnail
   onProgress('Publicando manifiesto...', 6, EXPORT_TOTAL_STEPS)

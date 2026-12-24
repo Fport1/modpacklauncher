@@ -37,7 +37,9 @@ export default function ContextMenu({ x, y, items, onClose, title }: Props) {
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const { width, height } = el.getBoundingClientRect()
+    // offset*: el tamaño de verdad (aún está encogido por la animación de entrada)
+    const width = el.offsetWidth
+    const height = el.offsetHeight
     const left = x + width > window.innerWidth - 8 ? Math.max(8, x - width) : x
     const top = y + height > window.innerHeight - 8 ? Math.max(8, window.innerHeight - height - 8) : y
     setPos({ left, top, ready: true })
@@ -51,20 +53,22 @@ export default function ContextMenu({ x, y, items, onClose, title }: Props) {
     document.addEventListener('keydown', onKey, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
-    document.addEventListener('scroll', close, true)
+    // En una ventana pequeña el propio menú se desplaza: eso no lo cierra
+    const onScroll = (e: Event): void => { if (!ref.current?.contains(e.target as Node)) onClose() }
+    document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
-      document.removeEventListener('scroll', close, true)
+      document.removeEventListener('scroll', onScroll, true)
     }
   }, [onClose])
 
   return createPortal(
     <div ref={ref} role="menu" data-context-menu
       onContextMenu={(e) => e.preventDefault()}
-      className={`fixed z-[1000] min-w-[230px] max-w-[300px] rounded-xl border border-border/80 bg-bg-secondary/95 backdrop-blur-md shadow-2xl shadow-black/50 p-1.5 transition-[opacity,transform] duration-100 ${pos.ready ? 'opacity-100 scale-100' : 'opacity-0 scale-95'}`}
+      className={`fixed z-[1000] min-w-[230px] max-w-[300px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-border/80 bg-bg-secondary/95 backdrop-blur-md shadow-2xl shadow-black/50 p-1.5 transition-[opacity,transform] duration-100 ${pos.ready ? 'opacity-100 scale-100' : 'opacity-0 scale-95'}`}
       style={{ left: pos.left, top: pos.top, transformOrigin: 'top left' }}>
       {title && <div className="px-2.5 pt-1.5 pb-2 mb-1 border-b border-border/60">{title}</div>}
       {items.map((item, i) => {

@@ -3,12 +3,12 @@ import path from 'path'
 import fs from 'fs-extra'
 import type { ChildProcess } from 'child_process'
 import type { Instance, MinecraftAccount, OpDetail, Settings } from '../shared/types'
-import { getSharedDir, getInstanceGameDir } from './instances'
+import { getSharedDir, getInstanceGameDir, getInstance, updateInstance } from './instances'
 import { ensureJava } from './java'
 import { checkCancel, getAbortSignal } from './cancelToken'
 import { TransferMeter } from './transferMeter'
 import { EventEmitter } from 'events'
-import { HORIZON_REPOS, horizonReleases, horizonInstalledTags, installHorizon, prepareHorizon, startHorizon } from './horizon'
+import { HORIZON_REPOS, horizonReleases, horizonInstalledTags, horizonPins, installHorizon, prepareHorizon, startHorizon } from './horizon'
 import { nativeHash, withFallback } from './native'
 
 const runningProcesses = new Map<string, ChildProcess>()
@@ -272,6 +272,8 @@ async function installDependenciesWithRetry(
   let previousFailures = Infinity
   let rounds = 0
   let stalledRounds = 0
+  /** Archivos que faltaban en el último atasco: si cada vez faltan menos, la descarga avanza */
+  let missingBefore = Infinity
 
   for (let round = 0; round < MAX_ASSET_ROUNDS; round++) {
     rounds = round + 1
@@ -338,12 +340,17 @@ async function installDependenciesWithRetry(
     } catch (e) {
       checkCancel()
       if (stalled) {
-        stalledRounds++
         lastError = e
-        note?.(`La descarga lleva ${DEPS_STALL_MS / 1000} s sin recibir datos: se reintenta con menos descargas a la vez.`)
+        // Una conexión a tirones (Starlink, wifi floja) se para cada poco pero va bajando
+        // cosas: solo cuentan los atascos seguidos en los que no se completó ningún archivo.
+        const left = await quickDependencyCheck(resolvedVersion, sharedDir).catch(() => null)
+        const missing = left ? left.missingAssets + left.missingLibraries : missingBefore
+        stalledRounds = missing < missingBefore ? 1 : stalledRounds + 1
+        missingBefore = Math.min(missingBefore, missing)
+        note?.(`La descarga lleva ${DEPS_STALL_MS / 1000} s sin recibir datos${left ? ` (faltan ${missing} archivos)` : ''}: se reintenta con menos descargas a la vez.`)
         if (stalledRounds >= MAX_STALLED_ROUNDS) {
           throw new Error(
-            `La descarga de assets y librerías se quedó parada ${MAX_STALLED_ROUNDS} veces seguidas. ` +
+            `La descarga de assets y librerías se quedó parada ${MAX_STALLED_ROUNDS} veces seguidas sin bajar nada nuevo. Lo descargado se conserva: al volver a pulsar Jugar sigue donde estaba. ` +
               'Suele ser la conexión, un antivirus o un firewall bloqueando resources.download.minecraft.net.'
           )
         }
@@ -403,31 +410,49 @@ export function killInstance(instanceId: string): void {
   }
 }
 
+/**
+ * El juego en sí (su .json y su .jar). Los assets y las librerías van aparte, con reintentos y
+ * progreso: antes se bajaban aquí todos de una vez y, si fallaba uno de los miles que son, se
+ * caía la instalación entera. Al jugar los baja launchInstance; con `complete`, aquí mismo.
+ */
 export async function installMinecraftVersion(
   version: string,
-  onProgress?: (current: number, total: number, msg: string) => void
+  onProgress?: (current: number, total: number, msg: string, detail?: OpDetail) => void,
+  complete = false
 ): Promise<void> {
   const sharedDir = getSharedDir()
   const versionJson = path.join(sharedDir, 'versions', version, `${version}.json`)
   const versionJar  = path.join(sharedDir, 'versions', version, `${version}.jar`)
 
-  if (await fs.pathExists(versionJson) && await fs.pathExists(versionJar)) {
-    onProgress?.(1, 1, 'Versión ya instalada')
-    return
+  if (!(await fs.pathExists(versionJson)) || !(await fs.pathExists(versionJar))) {
+    onProgress?.(0, 100, 'Obteniendo lista de versiones...')
+    const { getVersionList, installVersion } = await import('@xmcl/installer')
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const list = await getVersionList()
+        const versionInfo = list.versions.find((v) => v.id === version)
+        if (!versionInfo) throw new Error(`Versión de Minecraft ${version} no encontrada`)
+        checkCancel()
+        onProgress?.(complete ? 5 : 30, 100, `Descargando Minecraft ${version}...`)
+        await installVersion(versionInfo, sharedDir)
+        break
+      } catch (e) {
+        checkCancel()
+        if (attempt >= 3 || /no encontrada/.test(String(e))) throw e
+        console.warn(`[Minecraft ${version}] Intento ${attempt} fallido, se repite:`, aggregateErrors(e)?.[0] ?? e)
+        await new Promise((r) => setTimeout(r, 2000 * attempt))
+        checkCancel()
+      }
+    }
   }
-
-  onProgress?.(0, 3, 'Obteniendo lista de versiones...')
-
-  const { getVersionList, install } = await import('@xmcl/installer')
-  const list = await getVersionList()
-  const versionInfo = list.versions.find((v) => v.id === version)
-  if (!versionInfo) throw new Error(`Versión de Minecraft ${version} no encontrada`)
-
-  checkCancel()
-  onProgress?.(1, 3, `Descargando Minecraft ${version}...`)
-  await install(versionInfo, sharedDir)
-
-  onProgress?.(3, 3, `Minecraft ${version} instalado!`)
+  if (complete) {
+    const { Version } = await import('@xmcl/core')
+    await installDependenciesWithRetry(await Version.parse(sharedDir, version), sharedDir, {
+      note: (m) => console.log(`[Minecraft ${version}] ${m}`),
+      progress: (msg, f, detail) => onProgress?.(15 + 85 * (f ?? 0), 100, msg, detail),
+    })
+  }
+  onProgress?.(100, 100, `Minecraft ${version} instalado!`)
 }
 
 export async function installModloader(
@@ -527,6 +552,9 @@ export async function launchInstance(
     console.log(`[Arranque ${instance.name}] +${secs}s ${msg}`)
     if (!options?.suppressEvents) queueGameLog(mainWindow, instance.id, [`[Launcher +${secs}s] ${msg}`])
   }
+
+  // 0. Horizon decide qué Minecraft hace falta, así que va primero
+  const horizonTag = instance.kind === 'horizon' ? await resolveHorizon(instance, mainWindow, report, note) : null
 
   // 1. Ensure Minecraft version JSON + jar are installed
   const versionJson = path.join(sharedDir, 'versions', instance.minecraft, `${instance.minecraft}.json`)
@@ -629,8 +657,8 @@ export async function launchInstance(
     launchOpts.width = instance.width
     launchOpts.height = instance.height
   }
-  const proc = instance.kind === 'horizon'
-    ? await launchHorizonGame(instance, account, sharedDir, javaPath, gameDir, report, note)
+  const proc = horizonTag
+    ? await launchHorizonGame(horizonTag, instance, account, sharedDir, javaPath, gameDir, report, note)
     : await launch(launchOpts as unknown as Parameters<typeof launch>[0])
 
   const extra = options?.suppressEvents === true
@@ -733,13 +761,14 @@ function waitUntilLoaded(
 }
 
 /**
- * Horizon: Minecraft 26.3, Java y los assets ya los ha puesto el arranque normal; aquí se baja
- * la versión de Horizon (la elegida o la más nueva), se prepara una vez y se arranca.
+ * Horizon, antes que nada: baja la versión (la elegida o la más nueva) y pone en la instancia
+ * la versión de Minecraft que esa versión reescribe (26.3, 26.4.1…), que es la que hay que
+ * instalar después. Devuelve la versión de Horizon con la que se va a jugar.
  */
-async function launchHorizonGame(
-  instance: Instance, account: MinecraftAccount, sharedDir: string, javaPath: string, gameDir: string,
+async function resolveHorizon(
+  instance: Instance, mainWindow: BrowserWindow,
   report: (pct: number, msg: string, detail?: OpDetail) => void, note: (msg: string) => void
-): Promise<ChildProcess> {
+): Promise<string> {
   const phase = { phase: 'Horizon' }
   let tag = instance.horizonTag
   try {
@@ -747,8 +776,9 @@ async function launchHorizonGame(
     const rel = (tag ? releases.find((r) => r.tag === tag) : releases[0]) ?? releases[0]
     tag = rel.tag
     note(`Horizon ${rel.tag} (de ${rel.repo})`)
-    await installHorizon(rel, (f, msg) => report(81 + f, msg, phase))
+    await installHorizon(rel, (f, msg) => report(1 + 9 * f, msg, phase))
   } catch (e) {
+    checkCancel()
     // Sin conexión: la versión que ya esté bajada
     const installed = await horizonInstalledTags()
     tag = (tag && installed.includes(tag) ? tag : installed[0])
@@ -756,16 +786,56 @@ async function launchHorizonGame(
     note(`No se pudo comprobar si hay versión nueva de Horizon (${(e as Error).message}); se usa ${tag}`)
   }
   checkCancel()
+
+  const { minecraft } = await horizonPins(tag)
+  if (minecraft !== instance.minecraft) {
+    const before = instance.minecraft
+    // Un mundo abierto con una versión más nueva ya no vuelve a la anterior: se guarda como estaba
+    const gameDir = await getInstanceGameDir(instance.id)
+    const saves = path.join(gameDir, 'saves')
+    const copy = path.join(gameDir, 'copias-mundos', before)
+    if ((await fs.readdir(saves).catch(() => [])).length && !(await fs.pathExists(copy))) {
+      report(10, `Guardando una copia de tus mundos de ${before}...`, phase)
+      try {
+        await fs.copy(saves, `${copy}.part`, { filter: (f) => !f.endsWith('session.lock') })
+        await fs.move(`${copy}.part`, copy)
+      } catch (e) {
+        await fs.remove(`${copy}.part`).catch(() => {})
+        throw new Error(`Horizon pasa de Minecraft ${before} a ${minecraft} y no se pudo guardar antes una copia de tus mundos (${(e as Error).message}). Libera espacio y vuelve a intentarlo.`)
+      }
+      note(`Copia de los mundos de ${before} en copias-mundos/${before}`)
+    }
+    note(`Esta versión de Horizon es Minecraft ${minecraft} (antes ${before})`)
+    instance.minecraft = minecraft
+    const onDisk = await getInstance(instance.id)
+    if (onDisk) {
+      const updated = { ...onDisk, minecraft }
+      await updateInstance(updated)
+      sendToWindow(mainWindow, 'instances:updated', updated)
+    }
+  }
+  return tag
+}
+
+/** Prepara Horizon una vez por versión (Minecraft, Java y los assets ya están) y lo arranca. */
+async function launchHorizonGame(
+  tag: string, instance: Instance, account: MinecraftAccount, sharedDir: string, javaPath: string, gameDir: string,
+  report: (pct: number, msg: string, detail?: OpDetail) => void, note: (msg: string) => void
+): Promise<ChildProcess> {
+  const phase = { phase: 'Horizon' }
   try {
     await prepareHorizon(tag, sharedDir, javaPath, (f, msg) => report(82 + 2 * f, msg, phase), (line) => note(line))
   } catch (e) {
-    // Si nuestra versión no se deja preparar, que no se quede sin jugar: la oficial más nueva
+    checkCancel()
+    // Si nuestra versión no se deja preparar, que no se quede sin jugar: la oficial más nueva,
+    // siempre que sea para el mismo Minecraft que ya está instalado
     const official = HORIZON_REPOS[HORIZON_REPOS.length - 1]
     const rel = (await horizonReleases([official]).catch(() => []))[0]
     if (!rel || rel.tag === tag) throw e
     const why = (e as Error).message.split(/\r?\n/)[0]
-    note(`No se pudo preparar Horizon ${tag} (${why}); se usa la oficial ${rel.tag}`)
     await installHorizon(rel, (f, msg) => report(81 + f, msg, phase))
+    if ((await horizonPins(rel.tag)).minecraft !== instance.minecraft) throw e
+    note(`No se pudo preparar Horizon ${tag} (${why}); se usa la oficial ${rel.tag}`)
     tag = rel.tag
     await prepareHorizon(tag, sharedDir, javaPath, (f, msg) => report(82 + 2 * f, msg, phase), (line) => note(line))
   }

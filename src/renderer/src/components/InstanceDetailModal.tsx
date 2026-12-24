@@ -545,7 +545,10 @@ const modsSnapshot = new Map<string, ModFile[]>()
 export default function InstanceDetailModal({ instance, onClose, onPlay, fullPage, onEdit, onExport, onDuplicate, onDelete, onChangeIcon, onCreateShortcut }: Props) {
   const t = useT()
   const { updateInstance: updateInstanceStore, settings } = useStore(s => ({ updateInstance: s.updateInstance, settings: s.settings }), shallow)
-  const aiConfigs = settings?.aiConfigs ?? []
+  const aiConfigs = [
+    ...(settings?.aiChatgpt ? [{ id: 'chatgpt', label: 'ChatGPT', provider: 'openai', model: 'Tu cuenta' }] : []),
+    ...(settings?.aiConfigs ?? []),
+  ]
   const aiDefaultId = settings?.aiDefaultId
   const [tab, setTab] = useState<Tab>('mods')
   // Explorador para instalar (todas las fuentes), abierto en una lista o en una ficha
@@ -1007,14 +1010,24 @@ export default function InstanceDetailModal({ instance, onClose, onPlay, fullPag
       const result = await window.api.ai.analyze(content, type, configId)
       setAiAnalysis(result)
     } catch (e: unknown) {
-      setAiError(e instanceof Error ? e.message : 'Error al analizar')
+      setAiError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Error al analizar')
     } finally {
       setAiLoading(false)
     }
   }
 
+  /** Abre el chat con el crash o el registro adjunto, para hablarlo y decidir qué hacer */
+  function talkToAi(content: string, type: 'crash' | 'log') {
+    setShowAIPicker(null)
+    useStore.getState().openAiChat(instance.id, {
+      text: type === 'crash' ? 'Mi juego ha crasheado. ¿Qué ha pasado y qué puedo hacer?' : 'Mira este registro. ¿Hay algo mal y cómo lo arreglo?',
+      attachment: { name: type === 'crash' ? selectedCrash ?? 'crash.txt' : 'latest.log', text: content },
+    })
+  }
+
   function handleAnalyzeClick(content: string, type: 'crash' | 'log') {
-    if (aiConfigs.length === 0) { setAiError('Configura una IA en Ajustes primero.'); return }
+    // Sin ninguna IA todavía: el chat explica cómo conectar una y ya lleva el texto puesto
+    if (aiConfigs.length === 0) { talkToAi(content, type); return }
     if (aiDefaultId) {
       runAIAnalysis(content, type, aiDefaultId)
     } else {
@@ -2564,6 +2577,7 @@ export default function InstanceDetailModal({ instance, onClose, onPlay, fullPag
                           {aiLoading ? <svg className="animate-spin w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 00-9-9"/></svg> : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>}
                           {aiLoading ? 'Analizando...' : 'Analizar con IA'}{!aiDefaultId && aiConfigs.length > 0 && <G n="chevronDown" className="ml-1" />}
                         </button>
+                        <button onClick={() => talkToAi(latestLog, 'log')} className="flex items-center gap-1.5 px-2.5 py-1 text-[13px] rounded-lg border border-accent/40 text-accent hover:bg-accent/10 transition-colors"><G n="chat" /> Hablarlo con la IA</button>
                         {showAIPicker === 'log' && (
                           <div className="absolute top-8 right-0 z-20 bg-bg-secondary border border-border rounded-xl shadow-xl min-w-48 py-1 text-sm">
                             <p className="px-3 py-1 text-[11px] text-text-muted font-semibold uppercase tracking-wide">Elegir IA</p>
@@ -2623,6 +2637,7 @@ export default function InstanceDetailModal({ instance, onClose, onPlay, fullPag
                           {aiLoading ? <svg className="animate-spin w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 00-9-9"/></svg> : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>}
                           {aiLoading ? 'Analizando...' : 'Analizar con IA'}{!aiDefaultId && aiConfigs.length > 0 && <G n="chevronDown" className="ml-1" />}
                         </button>
+                        <button onClick={() => talkToAi(crashContent, 'crash')} className="flex items-center gap-1.5 px-2.5 py-1 text-[13px] rounded-lg border border-accent/40 text-accent hover:bg-accent/10 transition-colors"><G n="chat" /> Hablarlo con la IA</button>
                         {showAIPicker === 'crash' && (
                           <div className="absolute top-8 left-0 z-20 bg-bg-secondary border border-border rounded-xl shadow-xl min-w-48 py-1 text-sm">
                             <p className="px-3 py-1 text-[11px] text-text-muted font-semibold uppercase tracking-wide">Elegir IA</p>

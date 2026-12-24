@@ -2,12 +2,16 @@ import fs from 'fs-extra'
 import path from 'path'
 import crypto from 'crypto'
 import AdmZip from 'adm-zip'
-import nbt from 'prismarine-nbt'
+import type nbtModule from 'prismarine-nbt'
+import type { NBT } from 'prismarine-nbt'
+import { lazyModule } from './lazyModule'
 import { getInstanceGameDir, getSharedDir, listMods } from './instances'
 import { nbtReadLocal, nbtWriteLocal } from './nbt'
 import { safeJoin } from './paths'
 import { describeModel, inspectFile } from './fileInspect'
 import type { Instance } from '../shared/types'
+
+const nbt = lazyModule<typeof nbtModule>('prismarine-nbt')
 
 // Lo que la IA necesita saber del juego para CONSTRUIR (mods, datapacks,
 // resource packs, shaders, mundos) y no inventarse nada:
@@ -286,7 +290,7 @@ export async function readResource(inst: Instance, q: { tipo?: string; id?: stri
 
 // ── Mundos ──────────────────────────────────────────────────────────────────
 
-const simple = (root: unknown): any => nbt.simplify(root as nbt.NBT)
+const simple = (root: unknown): any => nbt.simplify(root as NBT)
 
 // Desde 26.1 el mundo se reparte en más archivos: reglas en data/minecraft/game_rules.dat,
 // generación en world_gen_settings.dat, tiempo y clima en world_clocks.dat / weather.dat,

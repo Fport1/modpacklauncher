@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import type { Instance, ModpackManifest, DownloadProgress, PublishedModpack } from '../../../shared/types'
+import type { Instance, ModpackManifest, PublishedModpack } from '../../../shared/types'
 import FpackImportModal from '../components/FpackImportModal'
 import FpackSaveModal from '../components/FpackSaveModal'
 import ProtectionNotice from '../components/ProtectionNotice'
@@ -17,6 +17,12 @@ interface UpdateStatus {
   checking?: boolean
   /** No se pudo comprobar (sin red, enlace roto…) */
   failed?: boolean
+}
+
+/** Sin el «Error invoking remote method…» que añade Electron */
+function cleanError(e: unknown, fallback: string): string {
+  const msg = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '') : ''
+  return msg || fallback
 }
 
 /* ── QR scanner tab ─────────────────────────────────────────── */
@@ -210,8 +216,12 @@ export default function ModpacksPage() {
   const [changelogManifest, setChangelogManifest] = useState<ModpackManifest | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [installProgress, setInstallProgress] = useState<DownloadProgress | null>(null)
-  const unsubRef = useRef<(() => void) | null>(null)
+  /** Leyendo el modpack del enlace */
+  const [fetching, setFetching] = useState(false)
+  const fetchSeq = useRef(0)
+  const loadedUrl = useRef('')
+  const [checkNote, setCheckNote] = useState('')
+  const [checkingAll, setCheckingAll] = useState(false)
 
   // QR modal
   const [qrTarget, setQrTarget] = useState<{ url: string; name: string } | null>(null)
@@ -262,12 +272,33 @@ export default function ModpacksPage() {
     checkAllUpdates()
   }, [instances.length])
 
-  async function checkAllUpdates() {
+  /** El botón: siempre se puede pulsar y siempre dice qué ha pasado */
+  async function checkFromButton() {
+    if (checkingAll) return
+    if (modpackInstances.length === 0) {
+      setCheckNote('No tienes ningún modpack instalado desde un enlace o un .fpack, así que no hay nada que actualizar. Los que publicas tú se ven más abajo: tu instancia original no se actualiza, eres tú quien saca las versiones.')
+      return
+    }
+    setCheckNote('')
+    setCheckingAll(true)
+    try {
+      const r = await checkAllUpdates()
+      setCheckNote([
+        r.updates ? (r.updates === 1 ? 'Hay 1 modpack con una versión nueva.' : `Hay ${r.updates} modpacks con versiones nuevas.`) : r.failed ? '' : 'Todo está al día.',
+        r.failed ? (r.failed === 1 ? 'No se pudo comprobar 1 modpack.' : `No se pudieron comprobar ${r.failed} modpacks.`) : '',
+      ].filter(Boolean).join(' '))
+    } finally { setCheckingAll(false) }
+  }
+
+  async function checkAllUpdates(): Promise<{ updates: number; failed: number }> {
+    let updates = 0
+    let failed = 0
     for (const inst of modpackInstances) {
       if (!inst.modpackUrl) continue
       setStatuses((prev) => new Map(prev).set(inst.id, { instanceId: inst.id, hasUpdate: false, checking: true }))
       try {
         const result = await window.api.modpacks.checkUpdate(inst.id, inst.modpackUrl)
+        if (result.hasUpdate) updates++
         setStatuses((prev) =>
           new Map(prev).set(inst.id, {
             instanceId: inst.id,
@@ -277,37 +308,71 @@ export default function ModpacksPage() {
           })
         )
       } catch {
+        failed++
         setStatuses((prev) =>
           new Map(prev).set(inst.id, { instanceId: inst.id, hasUpdate: false, checking: false, failed: true })
         )
       }
     }
+    return { updates, failed }
   }
 
   /** url: la del enlace (aún no está en urlInput); sin ella, la escrita en el campo */
   async function fetchManifest(url?: string) {
     const target = (url ?? urlInput).trim()
     if (!target) return
+    // Si se cambia el enlace mientras se lee el anterior, la respuesta vieja se descarta
+    const seq = ++fetchSeq.current
+    loadedUrl.current = target
     setError('')
-    setLoading(true)
+    setFetching(true)
     try {
       const manifest = await window.api.modpacks.fetch(target, (url ? '' : keyInput.trim()) || undefined)
+      if (seq !== fetchSeq.current) return
       setFetchedManifest(manifest)
       setInstanceName(manifest.name)
       setShowKeyInput(false)
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to fetch manifest'
-      if (msg === 'ENCRYPTED') {
+      if (seq !== fetchSeq.current) return
+      const msg = cleanError(e, 'No se pudo leer el modpack')
+      if (msg.includes('ENCRYPTED')) {
         setShowKeyInput(true)
-        setError('Este modpack está protegido con clave. Introdúcela abajo.')
-      } else if ((e as { code?: string }).code === 'WRONG_KEY' || msg === 'Clave incorrecta') {
+        setError('')
+      } else if ((e as { code?: string }).code === 'WRONG_KEY' || msg.includes('Clave incorrecta')) {
         setError('Clave incorrecta. Inténtalo de nuevo.')
       } else {
         setError(msg)
       }
     } finally {
-      setLoading(false)
+      if (seq === fetchSeq.current) setFetching(false)
     }
+  }
+
+  function changeUrl(value: string) {
+    setUrlInput(value)
+    // Lo que hubiera leído era de otro enlace
+    fetchSeq.current++
+    loadedUrl.current = ''
+    setFetching(false)
+    setFetchedManifest(null)
+    setShowKeyInput(false)
+    setKeyInput('')
+    setError('')
+  }
+
+  // El modpack se lee solo al pegar el enlace: no hace falta ningún botón para eso
+  useEffect(() => {
+    const target = urlInput.trim()
+    if (modal !== 'addUrl' || !/^(https?|modpacklauncher):\/\/\S+\.\S+/i.test(target) || loadedUrl.current === target) return
+    const t = setTimeout(() => { void fetchManifest() }, 450)
+    return () => clearTimeout(t)
+  }, [urlInput, modal])
+
+  /** El único botón del cuadro: lee el modpack, lo desbloquea o lo instala, según lo que falte */
+  function mainAction() {
+    if (loading || fetching) return
+    if (fetchedManifest) void handleInstall()
+    else void fetchManifest()
   }
 
   async function handleInstall() {
@@ -332,12 +397,16 @@ export default function ModpacksPage() {
         .then(() => window.api.instances.list().then(setInstances))
         .catch(() => {})
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Error al crear la instancia')
+      setError(cleanError(e, 'Error al crear la instancia'))
       setLoading(false)
     }
   }
 
   function closeAddModal() {
+    fetchSeq.current++
+    loadedUrl.current = ''
+    setFetching(false)
+    setLoading(false)
     setModal(null)
     setInstallShortcut(false)
     setFetchedManifest(null)
@@ -449,10 +518,10 @@ export default function ModpacksPage() {
               <p className="text-sm text-text-secondary mt-0.5">Instala modpacks de otros y se mantienen al día solos. Para compartir el tuyo, usa «Exportar modpack» en una instancia.</p>
             </div>
             <div className="flex gap-2 flex-shrink-0">
-              <button onClick={checkAllUpdates} disabled={modpackInstances.length === 0}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-border bg-black/20 text-text-secondary hover:text-text-primary rounded-xl text-sm transition-colors disabled:opacity-40">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10" /></svg>
-                Buscar actualizaciones
+              <button onClick={checkFromButton} disabled={checkingAll}
+                className="flex items-center gap-1.5 px-3.5 py-2 border border-border bg-black/20 text-text-secondary hover:text-text-primary rounded-xl text-sm transition-colors disabled:opacity-60">
+                <svg className={checkingAll ? 'animate-spin' : ''} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10" /></svg>
+                {checkingAll ? 'Buscando…' : 'Buscar actualizaciones'}
               </button>
               <button onClick={() => navigate('/instances')}
                 className="flex items-center gap-1.5 px-3.5 py-2 border border-border bg-black/20 text-text-secondary hover:text-text-primary rounded-xl text-sm transition-colors">
@@ -477,6 +546,13 @@ export default function ModpacksPage() {
       </div>
 
       <div className="px-8 py-6">
+      {checkNote && (
+        <div className="flex items-start gap-2.5 mb-4 px-4 py-3 rounded-xl border border-border bg-bg-card text-sm text-text-secondary">
+          <G n="info" className="mt-0.5 text-accent" />
+          <span className="flex-1">{checkNote}</span>
+          <button onClick={() => setCheckNote('')} title="Cerrar" className="text-text-muted hover:text-text-primary"><G n="x" /></button>
+        </div>
+      )}
       <h2 className="text-sm font-semibold text-text-primary mb-3">Instalados {modpackInstances.length > 0 && <span className="text-text-muted font-normal">· {modpackInstances.length}</span>}</h2>
       {modpackInstances.length === 0 ? (
         <div className="text-center py-14 border border-dashed border-border rounded-2xl">
@@ -668,10 +744,10 @@ export default function ModpacksPage() {
 
       {/* ── Add Modpack Modal ── */}
       {modal === 'addUrl' && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50">
-          <div className="bg-bg-secondary border border-border rounded-2xl w-[520px] shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-4 pt-14 pb-4">
+          <div className="bg-bg-secondary border border-border rounded-2xl w-[520px] max-w-full max-h-full flex flex-col shadow-2xl overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between px-6 pt-5 pb-4">
+            <div className="flex items-center justify-between px-6 pt-5 pb-4 flex-shrink-0">
               <h2 className="text-lg font-bold text-text-primary">Añadir Modpack</h2>
               <button onClick={closeAddModal} className="w-7 h-7 flex items-center justify-center rounded text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -679,8 +755,8 @@ export default function ModpacksPage() {
             </div>
 
             {/* Tabs */}
-            <div className="flex border-b border-border px-6">
-              {(['URL', 'Archivo .fpack', 'Escanear QR'] as const).map((label, i) => (
+            <div className="flex border-b border-border px-6 flex-shrink-0">
+              {(['Enlace', 'Archivo .fpack', 'Escanear QR'] as const).map((label, i) => (
                 <button
                   key={i}
                   onClick={() => setAddTab(i as 0 | 1 | 2)}
@@ -691,45 +767,41 @@ export default function ModpacksPage() {
               ))}
             </div>
 
-            <div className="p-6">
+            <div className="p-6 flex-1 min-h-0 overflow-y-auto">
               {/* Tab 0: URL */}
               {addTab === 0 && (
                 <div className="space-y-4">
-                  <p className="text-xs text-text-muted">
-                    Introduce la URL del archivo JSON del modpack. Puedes obtenerla tras publicar desde la pestaña Instancias.
-                  </p>
                   <div>
-                    <label className="block text-xs text-text-muted mb-1.5">URL del manifiesto</label>
-                    <div className="flex gap-2">
+                    <label className="block text-xs text-text-muted mb-1.5">Enlace del modpack</label>
+                    <div className="relative">
                       <input
                         type="text"
                         value={urlInput}
-                        onChange={(e) => setUrlInput(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && fetchManifest()}
-                        placeholder="https://ejemplo.com/modpack.json"
-                        className="flex-1 bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent"
+                        onChange={(e) => changeUrl(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && mainAction()}
+                        placeholder="Pega aquí el enlace que te pasó el creador"
+                        className="w-full bg-bg-primary border border-border rounded-lg px-3 py-2 pr-9 text-sm text-text-primary focus:outline-none focus:border-accent"
                         autoFocus
                       />
-                      <button
-                        onClick={() => fetchManifest()}
-                        disabled={loading || !urlInput.trim()}
-                        className="px-3 py-2 bg-accent hover:bg-accent-hover disabled:bg-accent/40 text-white text-sm rounded-lg transition-colors"
-                      >
-                        Fetch
-                      </button>
+                      {fetching && (
+                        <svg className="animate-spin w-4 h-4 text-accent absolute right-3 top-1/2 -mt-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 00-9-9"/></svg>
+                      )}
                     </div>
+                    {!fetchedManifest && !error && !showKeyInput && (
+                      <p className="text-[11px] text-text-muted mt-1.5">{fetching ? 'Leyendo el modpack…' : 'Al pegarlo verás qué modpack es antes de instalarlo.'}</p>
+                    )}
                   </div>
 
                   {showKeyInput && (
                     <div>
-                      <label className="block text-xs text-text-muted mb-1.5"><G n="lock" /> Clave de acceso</label>
+                      <label className="block text-xs text-text-muted mb-1.5"><G n="lock" /> Este modpack tiene clave de acceso</label>
                       <div className="flex gap-2">
                         <div className="relative flex-1">
                           <input
                             type={keyVisible ? 'text' : 'password'}
                             value={keyInput}
                             onChange={(e) => setKeyInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && fetchManifest()}
+                            onKeyDown={(e) => e.key === 'Enter' && mainAction()}
                             placeholder="Introduce la clave del modpack"
                             autoFocus
                             className="w-full bg-bg-primary border border-amber-500/50 rounded-lg px-3 py-2 pr-9 text-sm text-text-primary focus:outline-none focus:border-amber-500"
@@ -742,13 +814,6 @@ export default function ModpacksPage() {
                             }
                           </button>
                         </div>
-                        <button
-                          onClick={() => fetchManifest()}
-                          disabled={loading || !keyInput.trim()}
-                          className="px-3 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-amber-500/40 text-white text-sm rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          Desbloquear
-                        </button>
                       </div>
                     </div>
                   )}
@@ -768,6 +833,10 @@ export default function ModpacksPage() {
                     </div>
                   )}
 
+                  {fetchedManifest?.protection && (
+                    <ProtectionNotice protection={fetchedManifest.protection} accountId={installAccountId} onAccount={setInstallAccountId} />
+                  )}
+
                   {fetchedManifest && (
                     <div>
                       <label className="block text-xs text-text-muted mb-1.5">Nombre de la instancia</label>
@@ -777,48 +846,11 @@ export default function ModpacksPage() {
                         placeholder={fetchedManifest.name}
                         className="w-full bg-bg-primary border border-border rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent"
                       />
-                      <p className="text-[11px] text-text-muted mt-1">
-                        MC {fetchedManifest.minecraft} · {fetchedManifest.modloader}
-                      </p>
-                    </div>
-                  )}
-
-                  {fetchedManifest?.protection && (
-                    <ProtectionNotice protection={fetchedManifest.protection} accountId={installAccountId} onAccount={setInstallAccountId} />
-                  )}
-
-                  {installProgress && (
-                    <div>
-                      <div className="flex justify-between items-center text-xs text-text-muted mb-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <svg className="animate-spin w-3 h-3 flex-shrink-0 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 00-9-9"/></svg>
-                          <span className="truncate">{installProgress.message}</span>
-                        </div>
-                        <span className="flex-shrink-0 ml-2">
-                          {installProgress.total > 0 ? `${Math.round((installProgress.current / installProgress.total) * 100)}%` : ''}
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-bg-hover rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-accent rounded-full transition-all duration-300"
-                          style={{ width: installProgress.total > 0 ? `${Math.round((installProgress.current / installProgress.total) * 100)}%` : '20%' }}
-                        />
-                      </div>
                     </div>
                   )}
 
                   {error && <p className="text-sm text-red-400">{error}</p>}
 
-                  <div className="flex gap-3">
-                    <button onClick={closeAddModal} disabled={loading} className="flex-1 py-2 border border-border text-text-secondary hover:text-text-primary disabled:opacity-40 rounded-lg text-sm transition-colors">
-                      Cancelar
-                    </button>
-                    {fetchedManifest && (
-                      <button onClick={handleInstall} disabled={loading} className="flex-1 py-2 bg-accent hover:bg-accent-hover disabled:bg-accent/40 text-white rounded-lg text-sm font-medium transition-colors">
-                        {loading ? 'Instalando...' : 'Instalar Modpack'}
-                      </button>
-                    )}
-                  </div>
                 </div>
               )}
 
@@ -854,12 +886,26 @@ export default function ModpacksPage() {
               {addTab === 2 && (
                 <QRScanTab
                   onResult={url => {
-                    setUrlInput(url)
+                    changeUrl(url)
                     setAddTab(0)
                   }}
                 />
               )}
             </div>
+
+            {/* Un solo botón, siempre a la vista aunque la ventana sea pequeña */}
+            {addTab === 0 && (
+              <div className="flex gap-3 px-6 py-4 border-t border-border flex-shrink-0">
+                <button onClick={closeAddModal} disabled={loading} className="flex-1 py-2.5 border border-border text-text-secondary hover:text-text-primary disabled:opacity-40 rounded-lg text-sm transition-colors">
+                  Cancelar
+                </button>
+                <button onClick={mainAction}
+                  disabled={loading || fetching || !urlInput.trim() || (showKeyInput && !fetchedManifest && !keyInput.trim())}
+                  className="flex-1 py-2.5 bg-accent hover:bg-accent-hover disabled:bg-accent/40 text-white rounded-lg text-sm font-semibold transition-colors">
+                  {loading ? 'Instalando...' : fetching ? 'Leyendo…' : fetchedManifest ? 'Instalar modpack' : showKeyInput ? 'Desbloquear' : 'Continuar'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

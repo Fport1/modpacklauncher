@@ -32,7 +32,7 @@ import type {
   DownloadProgress,
   Friend
 } from '../shared/types'
-import type { ModFile, ModMeta, WorldFolder, ScreenshotFile, CrashReport, ConfigFile, AssetSource, AssetEntry, StorageChild, StorageScanProgress, DiskInfo, FtpSiteInput, FtpSiteSummary, RemoteEntry, LocalEntry, ServerInfo, ServerOverride, ServerJarMeta, NbtDocument, FtpConnectionState, AssistInstanceInfo, BedrockStatus, BedrockEdition, BedrockWindowSettings, AiActivity, AiToolId, AiToolMissing, GithubRepo, GithubStatus, LiveStatus, TransferPlan, TransferRequest, TransferResult, TransferJobState, RegionChunkInfo, HorizonModProject, HorizonModInstalled, StudioProject, StudioModelEntry, StudioTexture, ItemRender, AdvancementDef, AdvancementProgress, WorldLayout, WorldPlayer, TransferArea } from '../shared/types'
+import type { ModFile, ModMeta, WorldFolder, ScreenshotFile, CrashReport, ConfigFile, AssetSource, AssetEntry, StorageChild, StorageScanProgress, DiskInfo, FtpSiteInput, FtpSiteSummary, RemoteEntry, LocalEntry, ServerInfo, ServerOverride, ServerJarMeta, NbtDocument, FtpConnectionState, AssistInstanceInfo, BedrockStatus, BedrockEdition, BedrockWindowSettings, AiActivity, AiToolId, AiToolMissing, AIConfig, AiEngine, AiChatReply, GithubRepo, GithubStatus, LiveStatus, TransferPlan, TransferRequest, TransferResult, TransferJobState, RegionChunkInfo, HorizonModProject, HorizonModInstalled, StudioProject, StudioModelEntry, StudioTexture, ItemRender, AdvancementDef, AdvancementProgress, WorldLayout, WorldPlayer, TransferArea } from '../shared/types'
 export type { ModFile, ModMeta }
 
 /** Acceso directo de una instancia cuyo modpack tiene versión nueva (ver src/main/shortcuts.ts). */
@@ -243,8 +243,8 @@ const api = {
       options: { exists: boolean; keybinds: number; activePacks: number }
       hasServerList: boolean
     }>,
-    onExportProgress: (cb: (p: { message: string; current: number; total: number }) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, p: { message: string; current: number; total: number }) => cb(p)
+    onExportProgress: (cb: (p: { message: string; current: number; total: number; detail?: import('../shared/types').OpDetail }) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, p: { message: string; current: number; total: number; detail?: import('../shared/types').OpDetail }) => cb(p)
       ipcRenderer.on('modpacks:export-progress', handler)
       return () => { ipcRenderer.removeListener('modpacks:export-progress', handler) }
     },
@@ -428,6 +428,27 @@ const api = {
   ai: {
     analyze: (content: string, type: 'crash' | 'log', configId: string) =>
       ipcRenderer.invoke('ai:analyze', content, type, configId) as Promise<string>,
+    listModels: (config: { provider: AIConfig['provider']; apiKey?: string; ollamaUrl?: string }) =>
+      ipcRenderer.invoke('ai:list-models', config) as Promise<{ id: string; label: string }[]>,
+  },
+
+  // Chat con la IA dentro del launcher y cuenta de ChatGPT
+  aiChat: {
+    engines: () => ipcRenderer.invoke('ai-chat:engines') as Promise<AiEngine[]>,
+    open: (instanceId: string | null, engine: string) => ipcRenderer.invoke('ai-chat:open', instanceId, engine) as Promise<string>,
+    send: (chatId: string, engine: string, text: string, attachment?: { name: string; text: string }) =>
+      ipcRenderer.invoke('ai-chat:send', chatId, engine, text, attachment) as Promise<AiChatReply>,
+    run: (chatId: string, proposalId: string) => ipcRenderer.invoke('ai-chat:run', chatId, proposalId) as Promise<{ ok: boolean; text: string }>,
+    stop: (chatId: string) => ipcRenderer.invoke('ai-chat:stop', chatId) as Promise<void>,
+    close: (chatId: string) => ipcRenderer.invoke('ai-chat:close', chatId) as Promise<void>,
+    onEvent: (cb: (e: { chatId: string; delta?: string; status?: string }) => void) => {
+      const h = (_e: unknown, e: { chatId: string; delta?: string; status?: string }): void => cb(e)
+      ipcRenderer.on('ai-chat:event', h)
+      return () => { ipcRenderer.removeListener('ai-chat:event', h) }
+    },
+    chatgptStatus: () => ipcRenderer.invoke('ai-account:chatgpt-status') as Promise<{ installed: boolean; connected: boolean; email?: string; plan?: string }>,
+    chatgptLogin: () => ipcRenderer.invoke('ai-account:chatgpt-login') as Promise<{ installed: boolean; connected: boolean; email?: string; plan?: string }>,
+    chatgptCancel: () => ipcRenderer.invoke('ai-account:chatgpt-cancel') as Promise<void>,
   },
 
   // Friends
@@ -723,7 +744,8 @@ const api = {
   },
 
   // Cancel current operation
-  cancel: () => ipcRenderer.invoke('operation:cancel') as Promise<void>,
+  /** opId: la operación de esa tarjeta; sin él, todas */
+  cancel: (opId?: string) => ipcRenderer.invoke('operation:cancel', opId) as Promise<void>,
 
   // Operations panel events
   ops: {
@@ -772,6 +794,8 @@ const api = {
 
   // Sesión de fport1social, guardada por el proceso principal
   socialSession: {
+    /** Si hay una sesión guardada, sin leerla */
+    has: () => ipcRenderer.invoke('social-session:has') as Promise<boolean>,
     get: (key: string) => ipcRenderer.invoke('social-session:get', key) as Promise<unknown>,
     set: (key: string, value: unknown) => ipcRenderer.invoke('social-session:set', key, value) as Promise<void>,
     remove: (key: string) => ipcRenderer.invoke('social-session:remove', key) as Promise<void>,
@@ -835,10 +859,10 @@ const api = {
   // La IA trabajando en una instancia a través del launcher
   aiAgent: {
     // Si la IA no está instalada devuelve { missing } con la orden para instalarla en este sistema
-    openTerminal: (instanceId: string, tool: AiToolId) => ipcRenderer.invoke('ai:open-terminal', instanceId, tool) as Promise<{ opened: true } | { missing: AiToolMissing }>,
+    openTerminal: (instanceId: string, tool: AiToolId, question?: { text: string; attachment?: { name: string; text: string } }) => ipcRenderer.invoke('ai:open-terminal', instanceId, tool, question) as Promise<{ opened: true } | { missing: AiToolMissing }>,
     installTool: (tool: AiToolId) => ipcRenderer.invoke('ai:install-tool', tool) as Promise<AiToolMissing>,
     // IA del launcher en general (todas las instancias, guías y conversión de medios)
-    openLauncherTerminal: (tool: AiToolId) => ipcRenderer.invoke('ai:open-launcher-terminal', tool) as Promise<{ opened: true } | { missing: AiToolMissing }>,
+    openLauncherTerminal: (tool: AiToolId, question?: { text: string; attachment?: { name: string; text: string } }) => ipcRenderer.invoke('ai:open-launcher-terminal', tool, question) as Promise<{ opened: true } | { missing: AiToolMissing }>,
     openLauncherFolder: () => ipcRenderer.invoke('ai:launcher-folder') as Promise<string>,
     activity: (instanceId?: string) => ipcRenderer.invoke('ai:activity', instanceId) as Promise<AiActivity[]>,
     onActivity: (cb: (a: AiActivity) => void) => {

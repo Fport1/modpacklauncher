@@ -2,8 +2,12 @@ import fs from 'fs-extra'
 import path from 'path'
 import zlib from 'zlib'
 import AdmZip from 'adm-zip'
-import nbt from 'prismarine-nbt'
+import type nbtModule from 'prismarine-nbt'
+import type { NBT } from 'prismarine-nbt'
+import { lazyModule } from './lazyModule'
 import { getMappings, memberName } from './deobf'
+
+const nbt = lazyModule<typeof nbtModule>('prismarine-nbt')
 
 // Leer CUALQUIER archivo del juego para la IA, entendiendo su formato:
 // texto (UTF-8, UTF-16, Latin-1), JSON, NBT (.dat, .nbt, .schem, .litematic…)
@@ -88,7 +92,7 @@ export function toSnbt(tag: Tag, max = MAX_TEXT, indent = ''): string {
   return walk(tag, indent)
 }
 
-const simplify = (t: Tag): any => nbt.simplify(t as unknown as nbt.NBT)
+const simplify = (t: Tag): any => nbt.simplify(t as unknown as NBT)
 
 // ── Archivos comprimidos ────────────────────────────────────────────────────
 
@@ -511,7 +515,7 @@ export async function editNbt(full: string, camino: string, valor: string): Prom
   } else {
     parent.value[key] = next
   }
-  const out = nbt.writeUncompressed(root as unknown as nbt.NBT, parsed.type)
+  const out = nbt.writeUncompressed(root as unknown as NBT, parsed.type)
   const final = compression === 'gzip' ? zlib.gzipSync(out) : compression === 'zlib' ? zlib.deflateSync(out) : out
   await fs.copy(full, full + '.ia-bak', { overwrite: true })
   await fs.writeFile(full, final)

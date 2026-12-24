@@ -1,8 +1,12 @@
 import fs from 'fs-extra'
 import zlib from 'zlib'
-import nbt from 'prismarine-nbt'
+import type nbtModule from 'prismarine-nbt'
+import type { NBT, NBTFormat, Tags, TagType } from 'prismarine-nbt'
+import { lazyModule } from './lazyModule'
 import type { NbtDocument } from '../shared/types'
 import { ftpReadBytes, ftpWriteBytes } from './ftp'
+
+const nbt = lazyModule<typeof nbtModule>('prismarine-nbt')
 
 // Lectura y escritura de archivos NBT (playerdata/<uuid>.dat, scoreboard.dat,
 // level.dat, estructuras…), para editarlos como con NBT Explorer.
@@ -24,8 +28,8 @@ async function decode(data: Buffer): Promise<NbtDocument> {
   if (data.length > MAX_NBT_BYTES) throw new Error('El archivo es demasiado grande para abrirlo aquí (más de 20 MB).')
   const compression = compressionOf(data)
   const raw = compression === 'gzip' ? zlib.gunzipSync(data) : compression === 'zlib' ? zlib.inflateSync(data) : data
-  let parsed: nbt.NBT
-  let format: nbt.NBTFormat
+  let parsed: NBT
+  let format: NBTFormat
   try {
     const result = await nbt.parse(raw)
     parsed = result.parsed
@@ -37,7 +41,7 @@ async function decode(data: Buffer): Promise<NbtDocument> {
 }
 
 function encode(doc: NbtDocument): Buffer {
-  const raw = nbt.writeUncompressed(doc.root as nbt.NBT, doc.format)
+  const raw = nbt.writeUncompressed(doc.root as NBT, doc.format)
   if (doc.compression === 'gzip') return zlib.gzipSync(raw)
   if (doc.compression === 'zlib') return zlib.deflateSync(raw)
   return raw
@@ -51,7 +55,7 @@ function encode(doc: NbtDocument): Buffer {
 async function encodeChecked(doc: NbtDocument): Promise<Buffer> {
   const data = encode(doc)
   const back = await decode(data)
-  if (!nbt.equal(back.root as nbt.Tags[nbt.TagType], doc.root as nbt.Tags[nbt.TagType])) {
+  if (!nbt.equal(back.root as Tags[TagType], doc.root as Tags[TagType])) {
     throw new Error('Los datos no se pudieron codificar correctamente; no se ha guardado nada.')
   }
   return data

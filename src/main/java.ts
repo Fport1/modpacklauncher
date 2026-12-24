@@ -5,6 +5,7 @@ import { exec } from 'child_process'
 import { promisify } from 'util'
 import AdmZip from 'adm-zip'
 import axios from 'axios'
+import { checkCancel, getAbortSignal } from './cancelToken'
 
 const execAsync = promisify(exec)
 
@@ -85,6 +86,8 @@ export async function checkJavaStatus(mcVersion: string): Promise<{
   return { found: false, required, managed: false }
 }
 
+const MOJANG_RUNTIMES = 'https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json'
+
 function getManagedJavaDir(major: number): string {
   return path.join(app.getPath('userData'), 'jre', `java${major}`)
 }
@@ -133,7 +136,61 @@ async function getJavaVersion(javaPath: string): Promise<number> {
   return major === 1 ? 8 : major
 }
 
+/** Java de Adoptium y, si su web no responde (se cae de vez en cuando), el que publica Mojang. */
 async function installJava(
+  major: number,
+  onProgress?: (current: number, total: number, msg: string) => void
+): Promise<string> {
+  try {
+    return await installAdoptium(major, onProgress)
+  } catch (e) {
+    checkCancel()
+    console.warn(`[Java ${major}] Adoptium no responde (${(e as Error).message}): se usa el de Mojang`)
+    try {
+      return await installMojangJava(major, onProgress)
+    } catch (e2) {
+      checkCancel()
+      throw new Error(`No se pudo descargar Java ${major} ni de Adoptium (${(e as Error).message}) ni de Mojang (${(e2 as Error).message}). Prueba más tarde o elige un Java en Ajustes › Java y memoria.`)
+    }
+  }
+}
+
+/** El Java del launcher oficial de Minecraft: viene archivo a archivo, cada uno con su SHA-1. */
+async function installMojangJava(major: number, onProgress?: (current: number, total: number, msg: string) => void): Promise<string> {
+  const { installJavaRuntimeTask } = await import('@xmcl/installer')
+  const target = process.platform === 'win32' ? (process.arch === 'arm64' ? 'windows-arm64' : process.arch === 'ia32' ? 'windows-x86' : 'windows-x64')
+    : process.platform === 'darwin' ? (process.arch === 'arm64' ? 'mac-os-arm64' : 'mac-os') : process.arch === 'ia32' ? 'linux-i386' : 'linux'
+  type Runtime = { manifest: { url: string }; version: { name: string } }
+  const { data: all } = await axios.get<Record<string, Record<string, Runtime[]>>>(MOJANG_RUNTIMES, { timeout: 20_000 })
+  const majorOf = (name: string): number => parseInt(name, 10)
+  // «8u51» o «21.0.13»; las variantes «snapshot» son la misma versión repetida
+  const found = Object.entries(all[target] ?? {}).filter(([k, v]) => v[0] && !k.includes('snapshot') && k !== 'minecraft-java-exe' && majorOf(v[0].version.name) === major).map(([, v]) => v[0])[0]
+  if (!found) throw new Error(`no hay Java ${major} para este sistema`)
+  const { data: manifest } = await axios.get(found.manifest.url, { timeout: 20_000 })
+  const dir = getManagedJavaDir(major)
+  await fs.emptyDir(dir)
+  const task = installJavaRuntimeTask({ destination: dir, manifest: { target, files: manifest.files, version: { name: found.version.name, released: '' } } })
+  const signal = getAbortSignal()
+  const onAbort = (): void => { task.cancel().catch(() => {}) }
+  signal?.addEventListener('abort', onAbort)
+  const tick = setInterval(() => { if (task.total > 0) onProgress?.(Math.min(task.progress, task.total), task.total, `Descargando Java ${major}...`) }, 500)
+  try {
+    await task.startAndWait()
+  } catch (e) {
+    // A medias no sirve, y la próxima vez parecería instalado
+    await fs.remove(dir).catch(() => {})
+    throw (e as { errors?: Error[] }).errors?.[0] ?? e
+  } finally {
+    clearInterval(tick)
+    signal?.removeEventListener('abort', onAbort)
+  }
+  const exe = await findJavaExe(dir)
+  if (!exe) throw new Error('la descarga no trae Java')
+  onProgress?.(1, 1, `Java ${major} instalado!`)
+  return exe
+}
+
+async function installAdoptium(
   major: number,
   onProgress?: (current: number, total: number, msg: string) => void
 ): Promise<string> {

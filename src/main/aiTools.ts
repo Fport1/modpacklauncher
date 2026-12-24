@@ -56,7 +56,7 @@ const inPath = (cmd: string): Promise<boolean> =>
   new Promise((res) => execFile(isWin ? 'where' : 'which', [cmd], (err) => res(!err)))
 
 /** Carpetas donde suelen quedar las IAs y npm aunque no estén en el PATH del launcher. */
-function knownDirs(): string[] {
+export function knownDirs(): string[] {
   const home = os.homedir()
   if (isWin) {
     return [
@@ -105,7 +105,8 @@ export async function openInTerminal(opts: { title: string; cwd: string; win: st
     const title = opts.title.replace(/[&|<>^"%]/g, '')
     const args = opts.powershell
       ? ['/c', 'start', `"${title}"`, 'powershell.exe', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', `"${opts.win.replace(/"/g, '\\"')}"`]
-      : ['/c', 'start', `"${title}"`, 'cmd.exe', '/k', opts.win]
+      // cmd quita la primera y la última comilla si la orden empieza por una y hay más de dos
+      : ['/c', 'start', `"${title}"`, 'cmd.exe', '/k', opts.win.startsWith('"') && opts.win.split('"').length > 3 ? `"${opts.win}"` : opts.win]
     spawn('cmd.exe', args, { cwd: opts.cwd, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref()
     return
   }
